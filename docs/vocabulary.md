@@ -137,7 +137,7 @@ This is the contract between the modules. Change it here first, then in the code
 ### `src/settings.ts`
 
 `Range`, `SETTINGS`, `SettingName`, `Settings`, `createSettings()`.
-Settings (in this order): `thicknessMm`, `borderMm`, `grabRadiusCm`, `grabSoftnessPercent`, `resolution`, `clearancePercent`, `gravity`, `wind`, `clothFriction`, `airDamping`, `internalDamping`, `sheen`, `warpGloss`, `weftGloss`, `irregularity`, `terrainRelief`, `noisePercent`.
+Settings (in this order): `thicknessMm`, `borderMm`, `grabRadiusCm`, `grabSoftnessPercent`, `resolution`, `clearancePercent`, `gravity`, `wind`, `clothFriction`, `airDrag`, `internalDamping`, `sheen`, `warpGloss`, `weftGloss`, `irregularity`, `terrainRelief`, `noisePercent`.
 
 ### `src/sim/cloth.ts`
 
@@ -201,4 +201,4 @@ CSS classes: `.settings-panel`, `.bar`, `.pin-bar`, `.export-bar`, `.export-crop
 ## UI labels
 
 Preset buttons: "4 pins", "3 pins", "2 pins", "1 pin", "Drop". Pin bar: "Move (G)", "Rotate (R)", "Remove pins (Del)". Main bar: "Release all pins", "Show pin markers", "Freeze", "Restart", "Print", "Load print", "Color mode", "Export mode", "Settings", "Wipe saved data".
-Sliders: Thickness, Border, Grab size, Softness, Gravity, Wind, Air damping, Internal damping, Friction, Sheen, Warp gloss, Weft gloss, Irregularity, Terrain relief, Clearance, Start noise. Selects and colors: Resolution, Sky, Terrain color, Border color. Export bar: Export scale, Export PNG.
+Sliders: Thickness, Border, Grab size, Softness, Gravity, Wind, Air drag, Internal damping, Friction, Sheen, Warp gloss, Weft gloss, Irregularity, Terrain relief, Clearance, Start noise. Selects and colors: Resolution, Sky, Terrain color, Border color. Export bar: Export scale, Export PNG.

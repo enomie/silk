@@ -19,13 +19,14 @@ export const SETTINGS = {
   /** Extra collision distance on top of the thickness, percent of the spacing. */
   clearancePercent: { min: 15, max: 95, default: 65 },
   gravity: { min: 0, max: 20, default: 9.8 },
+  /** Speed of the air, m/s. */
   wind: { min: 0, max: 8, default: 0 },
   /** Friction of the cloth on itself: how fast layers stop sliding on each other. */
   clothFriction: { min: 0.1, max: 5, default: 0.5 },
-  /** Drag on the speed of every node, per second. */
-  airDamping: { min: 0, max: 6, default: 1.8 },
+  /** Strength of the air drag, 1 = silk in still air; 0 = vacuum apart from a little viscosity. */
+  airDrag: { min: 0, max: 3, default: 1 },
   /** Share of the speed differences between neighboring nodes that fades per step. */
-  internalDamping: { min: 0, max: 1, default: 0 },
+  internalDamping: { min: 0, max: 1, default: 0.1 },
   sheen: { min: 0.2, max: 2.5, default: 1.35 },
   /** Strength of the highlight along the warp. */
   warpGloss: { min: 0, max: 0.95, default: 0.75 },

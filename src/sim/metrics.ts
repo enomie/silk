@@ -115,6 +115,8 @@ export function overlapCount(positions: Float32Array, resolution: number, spacin
     const [pa, pb, pc] = [point(a), point(b), point(c)] as [number[], number[], number[]];
     const low = [0, 1, 2].map((n) => Math.min(pa[n]!, pb[n]!, pc[n]!) - distance);
     const high = [0, 1, 2].map((n) => Math.max(pa[n]!, pb[n]!, pc[n]!) + distance);
+    // A cloth that blew up has huge triangles; walking their cells would hang the page.
+    if (high.some((v, n) => !(v - low[n]! < 8 * cell))) return;
     for (let x = cellOf(low[0]!); x <= cellOf(high[0]!); x++) {
       for (let y = cellOf(low[1]!); y <= cellOf(high[1]!); y++) {
         for (let z = cellOf(low[2]!); z <= cellOf(high[2]!); z++) {

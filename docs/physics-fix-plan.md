@@ -29,7 +29,9 @@ Changed against the first version of this plan:
 - **Dihedral bending and bending rigidity scaled with t^3 are not done here.** The same limit applies: a hinge constraint with a physical rigidity needs many iterations (or an implicit solve) to bend a fold of 10 cm or more, and the coarse levels exist because of that. The bending stays the distance-2 constraint (anisotropic, resists in-plane compression, review items 9 and 10) and moves to phase 4 and 5 together with the solver and the coarse levels.
 - The old slider is not kept as a preset: nothing stored refers to it.
 
-## Phase 2 - Aerodynamics [3, 4]
+## Phase 2 - Aerodynamics [3, 4] (done, branch `phase-2-aerodynamics`)
+
+Done per node (central-difference normal) instead of per triangle. The fall speed target is met at 32 and 64 only; higher resolutions stay capped until phase 3. The crumpled-versus-flat check is not measured. Results in `docs/development.md`.
 
 - Per-triangle drag from the relative velocity to the air: `F = 0.5 * rho * Cd * A * |n . v_rel| * (n . v_rel) * n` plus a small tangential term; apply to the three nodes. Delete the global `exp(-(0.4+4v)*dt)` damping and the 0.9 "thread friction" rest factor in `integrate`.
 - Wind as an air velocity field (uniform plus the existing gust), not as an acceleration. Sign-independent in the normal (`|n . v_rel|`), so both sides behave the same.

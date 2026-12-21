@@ -43,6 +43,8 @@ export const SCENARIOS: Scenario[] = [
   { name: 'pile-up', preset: 'drop', settings: {}, seconds: 4, sample: 0.5, overlaps: true },
   // No gravity: the start wave relaxes through bending alone, so its height over time shows the bending stiffness.
   { name: 'wave-relax', preset: 'drop', settings: { gravity: 0, terrainRelief: 0 }, seconds: 2, sample: 0.5, overlaps: false },
+  // Cloth hanging from its top edge corners in a strong wind.
+  { name: 'wind', preset: 'two-pins', settings: { wind: 3 }, seconds: 3, sample: 0.5, overlaps: true },
   {
     name: 'fast-grab',
     preset: 'one-pin',
