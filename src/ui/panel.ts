@@ -34,7 +34,7 @@ const SLIDERS: [Exclude<SettingName, 'resolution'>, string, number][] = [
   ['grabSoftnessPercent', 'Softness', 5],
   ['gravity', 'Gravity', 0.2],
   ['wind', 'Wind', 0.1],
-  ['airDamping', 'Air damping', 0.05],
+  ['airDrag', 'Air drag', 0.05],
   ['internalDamping', 'Internal damping', 0.01],
   ['clothFriction', 'Friction', 0.1],
   ['sheen', 'Sheen', 0.05],
@@ -52,7 +52,7 @@ const UNITS: Partial<Record<SettingName, string>> = {
   grabRadiusCm: 'cm',
   grabSoftnessPercent: '%',
   noisePercent: '%',
-  airDamping: '/s',
+  wind: 'm/s',
 };
 
 export const SKY_COLOR = '#090d16';

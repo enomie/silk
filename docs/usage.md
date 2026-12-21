@@ -64,8 +64,8 @@ Opened with the gear button. Ranges, defaults and units are defined in [`src/set
 | Grab size | radius of the grab area |
 | Softness | soft fade-out of the grab area |
 | Gravity | gravity |
-| Wind | wind strength |
-| Air damping | drag on the speed of every node, per second; higher values make the cloth sink and settle more slowly |
+| Wind | speed of the air in m/s, with gusts |
+| Air drag | strength of the air resistance across the cloth; 1 = silk in still air (a flat cloth falls at about 0.9 m/s), 0 = almost none |
 | Internal damping | lets the speed of a node follow its neighbors, which calms ripples but not the motion of the cloth as a whole; 0 = off |
 | Friction | friction of the cloth on itself and between the threads; higher values make pushed-together folds stop sooner |
 | Sheen | silk gloss |

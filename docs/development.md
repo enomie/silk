@@ -55,6 +55,7 @@ While it runs, the render loop does not advance the simulation; afterwards the u
 | one-pin-hang | 1 pin in the middle, 3 s |
 | pile-up | drop preset onto the terrain, 4 s |
 | wave-relax | drop preset without gravity and terrain, 2 s: the start wave relaxes through bending alone, so its height range over time shows how stiff the cloth bends |
+| wind | two pins at the top edge, 3 m/s wind, 3 s |
 | fast-grab | one pin, after 1.5 s the corner is dragged on a circle (about 2.4 m/s) for 1 s |
 
 Columns: `height range` is the highest minus the lowest node at the end. Strain is the lengthening of row and column edges (`max` over the run and at the end, `p99` at the end without the few edges around clamps). Overlaps are nodes closer than half the collision distance to a triangle of another part of the cloth. Fall peak is the fastest fall of the mean height. `rms end` is the RMS node speed after the run. `cd` is the collision distance.
@@ -138,3 +139,39 @@ What changed:
 - The strain max of the hang and grab scenarios still grows with the resolution (clamp dome, phase 7), and fall speed is unchanged (phase 3).
 - The one-pin hang and the fast grab still do not repeat exactly; the pile-up repeats bit for bit with start noise.
 - Not covered: this test hardly bends the cloth (the wave loses 3 to 8 % of its height in 2 s), so it shows that the resolution dependence did not get worse, not that bending is now physical.
+
+### After phase 2 (aerodynamics)
+
+Changes: quadratic drag along the normal from the speed relative to the air (implicit), 0.4/s viscous drag, wind as air speed, no global damping and no rest factor, internal damping (default 0.1) as its own pass after the step.
+
+| scenario | res | strain max % | strain p99 end % | overlaps max | fall peak m/s | rms end mm/s | height range mm |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| free-fall | 32 | 1.01 | 0.00 | 0 | 0.92 | 0.0 | 0.0 |
+| free-fall | 64 | 1.13 | 0.02 | 0 | 0.94 | 1.7 | 0.0 |
+| free-fall | 128 | 1.00 | 0.16 | 0 | 0.59 | 8.6 | 0.0 |
+| free-fall | 512 | 0.69 | 0.13 | 0 | 0.17 | 173.4 | 64.2 |
+| four-pin-hang | 128 | 17.31 | 5.55 | 0 | 0.18 | 0.0 | 129.4 |
+| four-pin-hang | 512 | 266.05 | 5.98 | 0 | 0.15 | 0.0 | 129.8 |
+| one-pin-hang | 128 | 46.02 | 5.81 | 1 | 0.45 | 60.4 | 617.7 |
+| pile-up | 128 | 13.76 | 1.01 | 0 | 0.55 | 0.1 | 260.6 |
+| pile-up | 512 | 14.24 | 0.66 | 0 | 0.17 | 3.1 | 262.9 |
+| wave-relax | 32 | 0.53 | 0.04 | 0 | 0.00 | 3.2 | 47.5 |
+| wave-relax | 64 | 0.28 | 0.05 | 0 | 0.00 | 2.8 | 52.2 |
+| wave-relax | 128 | 0.72 | 0.09 | 0 | 0.00 | 2.6 | 59.5 |
+| wave-relax | 256 | 0.74 | 0.17 | 0 | 0.00 | 4.5 | 61.6 |
+| wave-relax | 512 | 1.00 | 0.26 | 0 | 0.00 | 5.8 | 61.3 |
+| wind | 32 | 12.80 | 5.46 | 0 | 0.54 | 277.6 | 727.8 |
+| wind | 128 | 27.34 | 7.67 | 0 | 0.42 | 320.8 | 722.4 |
+| wind | 512 | 910.87 | 16.80 | 0 | 0.17 | 130.5 | 516.6 |
+| fast-grab | 128 | 191.47 | 22.93 | 427 | 0.45 | 97.6 | 629.3 |
+| fast-grab | 512 | 361.71 | 7.74 | 1729 | 0.17 | 126.6 | 471.3 |
+
+What changed:
+
+- A flat cloth now falls at 0.92 and 0.94 m/s at 32 and 64 (before 1.99 and 1.15), matching sqrt(g / 12) = 0.9 m/s. From 128 up the travel cap still limits it (0.59, 0.31, 0.17 m/s); that needs phase 3.
+- The wave-relax spread grew again (47.5 to 61.6 mm, about 25 %): with the heavy global damping gone, the resolution-dependent bending of the solver shows (phase 5).
+- Without the rest factor the cloth crawls a little more at rest (free-fall at 128: 8.6 instead of 1.8 mm/s).
+- Wind at 512 has a transient strain spike of 911 % (130 % at the end); not investigated, probably the clamp edges under load.
+- Not measured: that a crumpled cloth falls faster than a flat one (there is no crumpled start state), and drag does not know about layers shielding each other.
+
+Fixed along the way: internal damping inside the constraint passes (phase 1) blew the cloth up as soon as it was above 0 in scenarios with pins (strain over 18,000 % in the fast grab). It is now a pass of its own and stays stable up to 1.

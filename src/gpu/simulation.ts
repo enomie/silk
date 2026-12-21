@@ -9,6 +9,12 @@ import shader from './cloth.wgsl?raw';
 const STEP_SECONDS = 1 / 240;
 const MAX_STEPS = 8;
 /**
+ * Drag of air on the cloth per meter: 0.5 * air density (1.2 kg/m^3) * drag coefficient (1.2,
+ * a flat plate) / areal density of silk (0.06 kg/m^2). A flat cloth falls at about
+ * sqrt(gravity / AIR_DRAG) = 0.9 m/s. Node area and mass cancel, so it holds at every resolution.
+ */
+const AIR_DRAG = 12;
+/**
  * Share of an edge's error that one pass corrects (before the relaxation of the shader).
  * These are fractions per iteration, not material constants: they depend on the number of
  * passes and, for bending, on the resolution, until the solver changes (see docs/physics-fix-plan.md).
@@ -28,7 +34,7 @@ const SLOTS = 128;
 const CONTACTS = 16;
 const MAX_BUCKETS = 1 << 17;
 const UNIFORMS_BYTES = 112;
-const PASSES = ['integrate', 'solve', 'limit', 'insert', 'find', 'collide', 'finalize', 'normals'] as const;
+const PASSES = ['integrate', 'solve', 'limit', 'insert', 'find', 'collide', 'finalize', 'damp', 'normals'] as const;
 type Pass = (typeof PASSES)[number];
 
 interface GrabMember {
@@ -56,6 +62,9 @@ interface Buffers {
   aToNormals: GPUBindGroup;
   /** Ping-pong buffer A: holds the positions after each step. */
   bufferA: GPUBuffer;
+  /** Ping-pong buffer B and the positions of the previous step. */
+  bufferB: GPUBuffer;
+  previous: GPUBuffer;
   reading: boolean;
 }
 
@@ -196,7 +205,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
       return created;
     };
     const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-    const bufferB = createOwned(byteSize, storage);
+    const bufferB = createOwned(byteSize, storage | GPUBufferUsage.COPY_SRC);
     const previousBuffer = createOwned(byteSize, storage);
     const pinTargets = createOwned(byteSize, storage);
     let bucketCount = 1024;
@@ -218,7 +227,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
       });
 
     current = {
-      cloth, positionAttribute, normalAttribute, pinTargets, hashGrid, counters: bucketCount * 4, staging, ownedBuffers, bufferA,
+      cloth, positionAttribute, normalAttribute, pinTargets, hashGrid, counters: bucketCount * 4, staging, ownedBuffers, bufferA, bufferB, previous: previousBuffer,
       aToB: createBindGroup(bufferA, bufferB), bToA: createBindGroup(bufferB, bufferA), aToNormals: createBindGroup(bufferA, normalsBuffer),
       reading: false,
     };
@@ -250,7 +259,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
     floats.set(
       [
         cloth.spacing,
-        Math.exp(-settings.airDamping * STEP_SECONDS),
+        AIR_DRAG * settings.airDrag,
         settings.gravity,
         settings.wind,
         time,
@@ -370,6 +379,13 @@ export async function createSimulation(renderer: WebGPURenderer) {
         }
         run('collide', buffers.aToB);
         run('finalize', buffers.bToA);
+        if (settings.internalDamping > 0) {
+          // B is free until the next step; it takes the damped previous positions.
+          run('damp', buffers.aToB);
+          pass.end();
+          encoder.copyBufferToBuffer(buffers.bufferB, 0, buffers.previous, 0, nodeCount * 16);
+          pass = encoder.beginComputePass();
+        }
       }
       run('normals', buffers.aToNormals);
       pass.end();

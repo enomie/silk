@@ -1,7 +1,7 @@
 // Field order, binding numbers and entry point names are mirrored by simulation.ts.
 struct Uniforms {
   resolution: u32, nodeCount: u32, collisionStride: u32, tetherCount: u32,
-  spacing: f32, velocityKeep: f32, gravity: f32, wind: f32,
+  spacing: f32, drag: f32, gravity: f32, wind: f32,
   time: f32, stretch: f32, shear: f32, bend: f32,
   terrainRelief: f32, floorMargin: f32, collisionDistance: f32, floorFriction: f32,
   clothFriction: f32, internalDamping: f32,
@@ -21,10 +21,10 @@ struct Uniforms {
 
 /** Seconds per step, like STEP_SECONDS in simulation.ts. */
 const STEP: f32 = 1.0 / 240.0;
-/** Movement per step below which the cloth comes to rest, about 1 cm/s. */
-const CREEP: f32 = 4e-5;
 const SLOTS: u32 = 128u;
 const CONTACTS: u32 = 16u;
+/** Viscous part of the air drag, per second: lets slow motion die out, where the quadratic part vanishes. */
+const VISCOUS_DRAG: f32 = 0.4;
 /** Scale of the scene, like WORLD_SCALE in sim/cloth.ts. */
 const WORLD_SCALE: f32 = 0.9 / 4.2;
 
@@ -83,17 +83,16 @@ fn integrate(@builtin(global_invocation_id) id: vec3u) {
   let dRow = src[nodeAt(coords + vec2i(0, 1))].xyz - src[nodeAt(coords - vec2i(0, 1))].xyz;
   let rawNormal = cross(dRow, dColumn);
   let normal = rawNormal / max(length(rawNormal), 1e-9);
+  // The air moves with the wind; drag acts on the speed of the node relative to it.
   let gust = 0.65 + 0.35 * sin(U.time * 1.9 + (position.x * 1.3 + position.z * 1.1) / WORLD_SCALE) * cos(U.time * 1.2 - position.z * 0.9 / WORLD_SCALE);
-  let wind = U.wind * gust * 0.22;
-  let acceleration = vec3f(
-    wind * (0.85 + 0.35 * normal.x),
-    wind * 0.25 * normal.y - U.gravity,
-    wind * (0.45 + 0.35 * normal.z),
-  );
-  let velocity = (position - previous[node].xyz) * U.velocityKeep;
-  // Friction between the threads: it stops creeping, fast motion hardly feels it.
-  let rest = mix(0.9, 1.0, min(length(velocity) / CREEP, 1.0));
-  var travel = velocity * rest + acceleration * STEP * STEP;
+  let air = vec3f(0.884, 0.0, 0.468) * (U.wind * gust);
+  var relative = (position - previous[node].xyz) / STEP - air;
+  // Pressure drag along the normal, quadratic in the speed and the same from both sides.
+  // Solved implicitly, so that it cannot overshoot however fast the node is.
+  let across = dot(relative, normal);
+  relative -= normal * (across - across / (1.0 + U.drag * abs(across) * STEP));
+  relative *= exp(-VISCOUS_DRAG * STEP);
+  var travel = (relative + air) * STEP + vec3f(0.0, -U.gravity, 0.0) * STEP * STEP;
   // No step farther than half the collision distance, otherwise the node skips a layer.
   travel *= min(1.0, 0.5 * U.collisionDistance / max(length(travel), 1e-9));
   var next = position + travel;
@@ -104,8 +103,7 @@ fn integrate(@builtin(global_invocation_id) id: vec3u) {
 
 /**
  * Jacobi: every node reads the old neighbors and writes only itself. Stretch, shear and
- * bend are averaged separately (see RELAXATION). The internal damping lets the velocity of
- * a node follow the mean of its neighbors, which leaves the motion of the cloth as a whole alone.
+ * bend are averaged separately (see RELAXATION).
  */
 @compute @workgroup_size(64)
 fn solve(@builtin(global_invocation_id) id: vec3u) {
@@ -125,18 +123,12 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   );
   var sums = array<vec3f, 3>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
   var counts = array<f32, 3>(0.0, 0.0, 0.0);
-  var neighborVelocity = vec3f(0.0);
-  var axisNeighbors = 0.0;
   for (var i = 0; i < 12; i++) {
     let neighborCoords = coords + neighborOffsets[i];
     if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
     let neighbor = nodeAt(neighborCoords);
     let group = select(select(0u, 1u, i >= 4), 2u, i >= 8);
     counts[group] += 1.0;
-    if (i < 4) {
-      neighborVelocity += src[neighbor].xyz - previous[neighbor].xyz;
-      axisNeighbors += 1.0;
-    }
     let offset = src[neighbor].xyz - position;
     let dist = length(offset);
     if (dist < 1e-7) { continue; }
@@ -149,11 +141,36 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
   for (var group = 0u; group < 3u; group++) {
     if (counts[group] > 0.0) { correction += sums[group] * (RELAXATION * stiffness[group] / counts[group]); }
   }
-  // Three passes per step share the damping.
-  let damping = U.internalDamping / 3.0;
-  let velocity = position - previous[node].xyz;
-  correction -= damping * (velocity - neighborVelocity / max(axisNeighbors, 1.0));
   dst[node] = vec4f(position + correction, 1.0);
+}
+
+/**
+ * Internal damping: lets the velocity of a node follow the mean of its neighbors, which leaves
+ * the motion of the cloth as a whole alone. Runs once per step on the finished positions and
+ * writes the new previous positions to dst, which are then copied over previous.
+ */
+@compute @workgroup_size(64)
+fn damp(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let position = src[node].xyz;
+  if (pinTargets[node].w > 0.5) {
+    dst[node] = previous[node];
+    return;
+  }
+  let coords = nodeCoords(node);
+  let directions = array<vec2i, 4>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1));
+  var sum = vec3f(0.0);
+  var count = 0.0;
+  for (var i = 0; i < 4; i++) {
+    let neighborCoords = coords + directions[i];
+    if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
+    let neighbor = nodeAt(neighborCoords);
+    sum += src[neighbor].xyz - previous[neighbor].xyz;
+    count += 1.0;
+  }
+  let velocity = position - previous[node].xyz;
+  dst[node] = vec4f(position - mix(velocity, sum / count, U.internalDamping), 1.0);
 }
 
 /** Longest an edge may get, relative to its rest length: silk cannot be pulled apart. */
