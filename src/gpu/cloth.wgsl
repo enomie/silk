@@ -4,7 +4,7 @@ struct Uniforms {
   spacing: f32, velocityKeep: f32, gravity: f32, wind: f32,
   time: f32, stretch: f32, shear: f32, bend: f32,
   terrainRelief: f32, floorMargin: f32, collisionDistance: f32, floorFriction: f32,
-  clothFriction: f32, jitter: f32,
+  clothFriction: f32, internalDamping: f32,
   tethers: array<vec4u, 2>,
 }
 
@@ -29,16 +29,27 @@ const CONTACTS: u32 = 16u;
 const WORLD_SCALE: f32 = 0.9 / 4.2;
 
 /**
- * Rest length factor of the edge between two nodes, 1 - jitter to 1 + jitter (zero mean:
- * a one-sided slack only adds cloth and makes the regular wrinkles stronger). Both ends
- * of an edge get the same value, and it never changes, so the cloth stays the same from run to run.
+ * Relative inverse mass of a node. A node stands for the cloth around it: a border node
+ * for half a cell, a corner node for a quarter, so they give way more easily.
  */
-fn edgeSlack(a: u32, b: u32) -> f32 {
-  var h = (min(a, b) * 747796405u) ^ (max(a, b) * 2891336453u);
-  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
-  h = (h >> 22u) ^ h;
-  return 1.0 + U.jitter * (2.0 * f32(h & 0xffffu) / 65535.0 - 1.0);
+fn inverseMass(coords: vec2i) -> f32 {
+  let last = i32(U.resolution) - 1;
+  let onBorder = select(0.0, 1.0, coords.x == 0 || coords.x == last) + select(0.0, 1.0, coords.y == 0 || coords.y == last);
+  return exp2(onBorder);
 }
+
+/** Share of a correction that the node at `coords` takes; the rest goes to the neighbor, a pinned one takes none. */
+fn correctionShare(coords: vec2i, neighborCoords: vec2i, neighborPinned: bool) -> f32 {
+  let own = inverseMass(coords);
+  return own / (own + select(inverseMass(neighborCoords), 0.0, neighborPinned));
+}
+
+/**
+ * Jacobi relaxation: the corrections of one kind of constraint (stretch, shear, bend) are
+ * averaged over the constraints the node has and scaled by this and the stiffness. A node
+ * at the border has fewer constraints, so it is no softer than one in the middle.
+ */
+const RELAXATION: f32 = 1.2;
 
 fn nodeCoords(node: u32) -> vec2i {
   return vec2i(i32(node % U.resolution), i32(node / U.resolution));
@@ -91,7 +102,11 @@ fn integrate(@builtin(global_invocation_id) id: vec3u) {
   previous[node] = vec4f(position, 1.0);
 }
 
-/** Jacobi: every node reads the old neighbors and writes only itself. */
+/**
+ * Jacobi: every node reads the old neighbors and writes only itself. Stretch, shear and
+ * bend are averaged separately (see RELAXATION). The internal damping lets the velocity of
+ * a node follow the mean of its neighbors, which leaves the motion of the cloth as a whole alone.
+ */
 @compute @workgroup_size(64)
 fn solve(@builtin(global_invocation_id) id: vec3u) {
   let node = id.x;
@@ -108,28 +123,37 @@ fn solve(@builtin(global_invocation_id) id: vec3u) {
     vec2i(1, 1), vec2i(-1, -1), vec2i(1, -1), vec2i(-1, 1),
     vec2i(2, 0), vec2i(-2, 0), vec2i(0, 2), vec2i(0, -2),
   );
-  var sum = vec3f(0.0);
+  var sums = array<vec3f, 3>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  var counts = array<f32, 3>(0.0, 0.0, 0.0);
+  var neighborVelocity = vec3f(0.0);
+  var axisNeighbors = 0.0;
   for (var i = 0; i < 12; i++) {
     let neighborCoords = coords + neighborOffsets[i];
     if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
     let neighbor = nodeAt(neighborCoords);
+    let group = select(select(0u, 1u, i >= 4), 2u, i >= 8);
+    counts[group] += 1.0;
+    if (i < 4) {
+      neighborVelocity += src[neighbor].xyz - previous[neighbor].xyz;
+      axisNeighbors += 1.0;
+    }
     let offset = src[neighbor].xyz - position;
     let dist = length(offset);
     if (dist < 1e-7) { continue; }
-    var rest = U.spacing;
-    var stiffness = U.stretch;
-    if (i >= 8) {
-      rest = U.spacing * 2.0;
-      stiffness = U.bend;
-    } else if (i >= 4) {
-      rest = U.spacing * 1.41421356;
-      stiffness = U.shear;
-    }
-    rest *= edgeSlack(node, neighbor);
-    let share = select(0.5, 1.0, pinTargets[neighbor].w > 0.5);
-    sum += offset * ((dist - rest) / dist) * stiffness * share;
+    let rest = U.spacing * select(select(1.0, 1.41421356, i >= 4), 2.0, i >= 8);
+    let share = correctionShare(coords, neighborCoords, pinTargets[neighbor].w > 0.5);
+    sums[group] += offset * ((dist - rest) / dist) * share;
   }
-  dst[node] = vec4f(position + sum * 0.3, 1.0);
+  var correction = vec3f(0.0);
+  let stiffness = vec3f(U.stretch, U.shear, U.bend);
+  for (var group = 0u; group < 3u; group++) {
+    if (counts[group] > 0.0) { correction += sums[group] * (RELAXATION * stiffness[group] / counts[group]); }
+  }
+  // Three passes per step share the damping.
+  let damping = U.internalDamping / 3.0;
+  let velocity = position - previous[node].xyz;
+  correction -= damping * (velocity - neighborVelocity / max(axisNeighbors, 1.0));
+  dst[node] = vec4f(position + correction, 1.0);
 }
 
 /** Longest an edge may get, relative to its rest length: silk cannot be pulled apart. */
@@ -158,9 +182,9 @@ fn limit(@builtin(global_invocation_id) id: vec3u) {
     let neighbor = nodeAt(neighborCoords);
     let offset = src[neighbor].xyz - position;
     let dist = length(offset);
-    let excess = dist - U.spacing * MAX_STRETCH * edgeSlack(node, neighbor);
+    let excess = dist - U.spacing * MAX_STRETCH;
     if (excess <= 0.0 || dist < 1e-7) { continue; }
-    let share = select(0.5, 1.0, pinTargets[neighbor].w > 0.5);
+    let share = correctionShare(coords, neighborCoords, pinTargets[neighbor].w > 0.5);
     sum += offset / dist * excess * share;
   }
   dst[node] = vec4f(position + sum, 1.0);
@@ -189,21 +213,27 @@ fn coarse(@builtin(global_invocation_id) id: vec3u) {
     vec2i(1, 1), vec2i(-1, -1), vec2i(1, -1), vec2i(-1, 1),
     vec2i(2, 0), vec2i(-2, 0), vec2i(0, 2), vec2i(0, -2),
   );
-  var sum = vec3f(0.0);
+  var sums = array<vec3f, 3>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
+  var counts = array<f32, 3>(0.0, 0.0, 0.0);
   for (var i = 0; i < 12; i++) {
     let neighborCoords = coords + directions[i] * STRIDE;
     if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
     let neighbor = nodeAt(neighborCoords);
+    let group = select(select(0u, 1u, i >= 4), 2u, i >= 8);
+    counts[group] += 1.0;
     let offset = src[neighbor].xyz - position;
     let dist = length(offset);
     let rest = U.spacing * f32(STRIDE) * length(vec2f(directions[i]));
-    var stiffness = U.stretch;
-    if (i >= 8) { stiffness = U.bend; } else if (i >= 4) { stiffness = U.shear; }
     if (dist < 1e-7 || (i < 8 && dist <= rest)) { continue; }
-    let share = select(0.5, 1.0, pinTargets[neighbor].w > 0.5);
-    sum += offset * ((dist - rest) / dist) * stiffness * share;
+    let share = correctionShare(coords, neighborCoords, pinTargets[neighbor].w > 0.5);
+    sums[group] += offset * ((dist - rest) / dist) * share;
   }
-  dst[node] = vec4f(position + sum * 0.3, 1.0);
+  var correction = vec3f(0.0);
+  let stiffness = vec3f(U.stretch, U.shear, U.bend);
+  for (var group = 0u; group < 3u; group++) {
+    if (counts[group] > 0.0) { correction += sums[group] * (RELAXATION * stiffness[group] / counts[group]); }
+  }
+  dst[node] = vec4f(position + correction, 1.0);
 }
 
 fn bucketOf(cell: vec3i) -> u32 {

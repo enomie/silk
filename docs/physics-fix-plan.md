@@ -14,17 +14,20 @@ Without numbers every later change is guesswork.
 
 **Done when:** one command prints the table and it is reproducible run to run (jitter is index-hashed, so it must be).
 
-## Phase 1 - Units and material model [7, 9, 11, 12, 13]
+## Phase 1 - Material model, first part [8, 11, 13] (done, branch `phase-1-material`)
 
-Make parameters physical and resolution independent.
+Done:
 
-- Replace unitless stiffness by compliance in XPBD form (`alpha / dt^2`), with real inputs: areal density (kg/m^2, about 0.06 for habotai silk), stretch modulus, shear modulus, bending rigidity.
-- Bending as a dihedral-angle constraint over each pair of adjacent triangles instead of the distance-2 constraint; it is isotropic, ignores in-plane compression and has a rigidity that scales per area, so it no longer changes with resolution. Remove the `i >= 8` terms from `solve` and `coarse`.
-- Split the "viscosity" slider into independent controls: air damping, internal (structural) damping, and nothing that touches stiffness. Keep the old slider as a preset that sets all three, so saved settings still load.
-- Divide by the number of contributing constraints (or use per-constraint Gauss-Seidel colouring) so that border and corner nodes are no softer than inner ones; use per-node mass from the Voronoi area (edge nodes carry half or a quarter).
-- Jitter: replace per-edge random rest lengths (non-integrable, permanent residual stress) by a smooth low-frequency perturbation of the initial state or a tiny random initial displacement. Only symmetry breaking is needed.
+- "Viscosity" is split into `airDamping` (drag per second) and `internalDamping` (speed of a node follows the mean of its neighbors, in `solve`). Neither changes any stiffness. The stiffness fractions are constants in `simulation.ts` (the values the old slider gave at its default). Settings are not saved anywhere, so no migration was needed.
+- Stretch, shear and bend corrections are averaged per kind over the constraints a node has (`RELAXATION` in the shader), so border and corner nodes are no softer than inner ones; inner nodes behave exactly as before. Nodes get a relative inverse mass (border half a cell, corner a quarter) that decides how a correction is shared between the two ends of an edge.
+- Edge rest length jitter is gone. `noisePercent` ("Start noise") is a random start height per node, deterministic by node index.
+- New probe scenario `wave-relax` and the table in `docs/development.md`: the spread of the wave height over 32 to 512 nodes fell from 21 % to 5 %.
 
-**Done when:** hang test shows the same sag and the same fold wavelength at 128 and 512 within 10 %.
+Changed against the first version of this plan:
+
+- **Compliance (XPBD) is not done here.** With a few Jacobi iterations per step and no accumulated multiplier, compliance is just another per-iteration stiffness, and a physical silk modulus (nearly inextensible) cannot be met by it. It only makes sense together with the solver rework in phase 4 (Gauss-Seidel colouring, constraints inside one loop). The stiffness constants stay dimensionless until then and say so in their comment.
+- **Dihedral bending and bending rigidity scaled with t^3 are not done here.** The same limit applies: a hinge constraint with a physical rigidity needs many iterations (or an implicit solve) to bend a fold of 10 cm or more, and the coarse levels exist because of that. The bending stays the distance-2 constraint (anisotropic, resists in-plane compression, review items 9 and 10) and moves to phase 4 and 5 together with the solver and the coarse levels.
+- The old slider is not kept as a preset: nothing stored refers to it.
 
 ## Phase 2 - Aerodynamics [3, 4]
 
@@ -59,7 +62,9 @@ The biggest block; it removes the "tunneling cap" and the jitter source.
 
 **Done when:** max edge strain below 1.2 % in the four-pin hang at all resolutions; kinetic energy at rest decays to the floating point floor without the CREEP gate.
 
-## Phase 5 - Multi-resolution [10]
+## Phase 5 - Multi-resolution and bending [9, 10]
+
+- Dihedral-angle bending with a rigidity in N m (moved here from phase 1), on every level of the hierarchy, replacing the distance-2 constraint. Check the wave-relax scenario and the hang folds.
 
 - Coarse levels get stretch (tension only) and shear constraints only; no bending at any level. Check that a hanging cloth at 512 is as taut as at 128 without extra bending.
 - If the cost of the finest-level iterations allows, replace the fixed iteration counts by a residual-based early exit.
@@ -85,7 +90,7 @@ The biggest block; it removes the "tunneling cap" and the jitter source.
 
 ## Phase 8 - Settings, docs, migration
 
-- Update `SETTINGS` and `docs/usage.md` (units, new sliders, removed ones). Provide a migration for stored settings (old viscosity, clearance, jitter).
+- Update `SETTINGS` and `docs/usage.md` (units, new sliders, removed ones). Settings are not stored, so no migration; list the changed sliders in the usage doc.
 - Rewrite `docs/technology.md` (limits section shrinks: edge-edge, travel cap, slot overflow no longer apply) and add `docs/vocabulary.md` entries for the new terms.
 - Update `tests/` for every phase's acceptance check.
 

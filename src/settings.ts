@@ -22,14 +22,17 @@ export const SETTINGS = {
   wind: { min: 0, max: 8, default: 0 },
   /** Friction of the cloth on itself: how fast layers stop sliding on each other. */
   clothFriction: { min: 0.1, max: 5, default: 0.5 },
-  viscosity: { min: 0, max: 0.95, default: 0.35 },
+  /** Drag on the speed of every node, per second. */
+  airDamping: { min: 0, max: 6, default: 1.8 },
+  /** Share of the speed differences between neighboring nodes that fades per step. */
+  internalDamping: { min: 0, max: 1, default: 0 },
   sheen: { min: 0.2, max: 2.5, default: 1.35 },
   /** Strength of the highlight along the warp. */
   warpGloss: { min: 0, max: 0.95, default: 0.75 },
   /** Strength of the highlight along the weft. */
   weftGloss: { min: 0, max: 1.5, default: 0.6 },
-  /** Random deviation of every edge's rest length, plus or minus percent of the spacing: breaks up regular wrinkles. */
-  jitterPercent: { min: 0, max: 5, default: 3 },
+  /** Random start height of every node, plus or minus percent of the spacing: breaks up regular wrinkles. */
+  noisePercent: { min: 0, max: 5, default: 3 },
   /** Strength of streaks and slubs in the silk. */
   irregularity: { min: 0, max: 2, default: 0.8 },
   /** Height scale of the terrain. */

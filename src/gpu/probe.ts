@@ -41,6 +41,8 @@ export const SCENARIOS: Scenario[] = [
   { name: 'four-pin-hang', preset: 'four-pins', settings: {}, seconds: 3, sample: 0.5, overlaps: true },
   { name: 'one-pin-hang', preset: 'one-pin', settings: {}, seconds: 3, sample: 0.5, overlaps: true },
   { name: 'pile-up', preset: 'drop', settings: {}, seconds: 4, sample: 0.5, overlaps: true },
+  // No gravity: the start wave relaxes through bending alone, so its height over time shows the bending stiffness.
+  { name: 'wave-relax', preset: 'drop', settings: { gravity: 0, terrainRelief: 0 }, seconds: 2, sample: 0.5, overlaps: false },
   {
     name: 'fast-grab',
     preset: 'one-pin',
@@ -69,6 +71,9 @@ export interface ProbeRow {
   /** Height of the middle node and the lowest node at the end, m. */
   centerY: number;
   minY: number;
+  /** Highest minus lowest node at the end, m; for wave-relax also after every sample. */
+  heightRange: number;
+  heightRangeSeries: number[];
   /** Collision distance used, m. */
   collisionDistance: number;
   /** Simulation steps per second of wall time (GPU work only). */
@@ -79,7 +84,7 @@ export interface ProbeRow {
 export interface ProbeHost {
   simulation: Simulation;
   /** Builds a cloth of this size and preset and shows it, without saving anything. */
-  build(resolution: number, preset: Preset): void;
+  build(resolution: number, preset: Preset, noise: number): void;
   /** Brings back the cloth the user had. */
   restore(): void;
 }
@@ -88,9 +93,9 @@ export function createProbe(host: ProbeHost) {
   const { simulation } = host;
   const state = { rows: [] as ProbeRow[], status: 'idle', running: false };
 
-  async function runScenario(scenario: Scenario, resolution: number): Promise<ProbeRow> {
-    const settings: Settings = { ...createSettings(), ...scenario.settings, resolution };
-    host.build(resolution, scenario.preset);
+  async function runScenario(scenario: Scenario, resolution: number, extra: Partial<Settings>): Promise<ProbeRow> {
+    const settings: Settings = { ...createSettings(), ...scenario.settings, ...extra, resolution };
+    host.build(resolution, scenario.preset, settings.noisePercent / 100);
     simulation.resetClock();
     const { cloth } = simulation;
     const thickness = settings.thicknessMm / 1000;
@@ -113,6 +118,17 @@ export function createProbe(host: ProbeHost) {
     const intervals = Math.round(scenario.seconds / scenario.sample);
     const stepsPerInterval = Math.round(scenario.sample / STEP_SECONDS);
     let heightBefore = meanY(positions);
+    const heightRangeSeries: number[] = [];
+    const range = (data: Float32Array) => {
+      let low = Infinity;
+      let high = -Infinity;
+      for (let i = 1; i < data.length; i += 3) {
+        low = Math.min(low, data[i]!);
+        high = Math.max(high, data[i]!);
+      }
+      return high - low;
+    };
+    heightRangeSeries.push(range(positions));
     for (let interval = 0; interval < intervals; interval++) {
       const start = interval * scenario.sample;
       const { grab } = scenario;
@@ -135,6 +151,7 @@ export function createProbe(host: ProbeHost) {
       const height = meanY(positions);
       fallPeak = Math.max(fallPeak, (heightBefore - height) / scenario.sample);
       heightBefore = height;
+      heightRangeSeries.push(range(positions));
       if (scenario.overlaps && (interval % 2 === 1 || interval === intervals - 1)) {
         overlapsMax = Math.max(overlapsMax, overlapCount(positions, resolution, cloth.spacing, 0.5 * collisionDistance, near));
       }
@@ -160,6 +177,8 @@ export function createProbe(host: ProbeHost) {
       rmsEnd: rmsSpeed(before, after, STEP_SECONDS),
       centerY: after[center * 3 + 1]!,
       minY,
+      heightRange: range(after),
+      heightRangeSeries,
       collisionDistance,
       stepsPerSecond: steps / (wall / 1000),
     };
@@ -167,8 +186,8 @@ export function createProbe(host: ProbeHost) {
 
   return {
     state,
-    /** Runs the scenarios (all by default) at the resolutions (all by default); results land in `state.rows`. */
-    async run(options: { resolutions?: number[]; scenarios?: string[] } = {}): Promise<ProbeRow[]> {
+    /** Runs the scenarios (all by default) at the resolutions (all by default); results land in `state.rows`. `settings` overrides settings in every scenario. */
+    async run(options: { resolutions?: number[]; scenarios?: string[]; settings?: Partial<Settings> } = {}): Promise<ProbeRow[]> {
       if (state.running) throw new Error('The probe is already running.');
       state.running = true;
       state.rows = [];
@@ -178,7 +197,7 @@ export function createProbe(host: ProbeHost) {
           if (options.scenarios && !options.scenarios.includes(scenario.name)) continue;
           for (const resolution of options.resolutions ?? RESOLUTIONS) {
             state.status = `${scenario.name} at ${resolution}`;
-            state.rows.push(await runScenario(scenario, resolution));
+            state.rows.push(await runScenario(scenario, resolution, options.settings ?? {}));
           }
         }
         state.status = 'done';
@@ -195,12 +214,12 @@ export function createProbe(host: ProbeHost) {
     /** The rows as a Markdown table, for docs/development.md. */
     table(rows: readonly ProbeRow[] = state.rows): string {
       const mm = (meters: number) => (meters * 1000).toFixed(1);
-      const header = '| scenario | res | strain max % | strain end % | strain p99 end % | overlaps max | overlaps end | fall peak m/s | rms end mm/s | center y m | min y m | cd mm | steps/s |';
+      const header = '| scenario | res | strain max % | strain end % | strain p99 end % | overlaps max | overlaps end | fall peak m/s | rms end mm/s | center y m | min y m | height range mm | cd mm | steps/s |';
       const lines = rows.map(
         (row) =>
-          `| ${row.scenario} | ${row.resolution} | ${(row.strainMax * 100).toFixed(2)} | ${(row.strainEnd * 100).toFixed(2)} | ${(row.strainP99End * 100).toFixed(2)} | ${row.overlapsMax} | ${row.overlapsEnd} | ${row.fallPeak.toFixed(2)} | ${mm(row.rmsEnd)} | ${row.centerY.toFixed(3)} | ${row.minY.toFixed(3)} | ${mm(row.collisionDistance)} | ${row.stepsPerSecond.toFixed(0)} |`,
+          `| ${row.scenario} | ${row.resolution} | ${(row.strainMax * 100).toFixed(2)} | ${(row.strainEnd * 100).toFixed(2)} | ${(row.strainP99End * 100).toFixed(2)} | ${row.overlapsMax} | ${row.overlapsEnd} | ${row.fallPeak.toFixed(2)} | ${mm(row.rmsEnd)} | ${row.centerY.toFixed(3)} | ${row.minY.toFixed(3)} | ${mm(row.heightRange)} | ${mm(row.collisionDistance)} | ${row.stepsPerSecond.toFixed(0)} |`,
       );
-      return [header, `|${' --- |'.repeat(13)}`, ...lines].join('\n');
+      return [header, `|${' --- |'.repeat(14)}`, ...lines].join('\n');
     },
   };
 }

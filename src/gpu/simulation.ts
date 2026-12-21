@@ -8,6 +8,15 @@ import shader from './cloth.wgsl?raw';
 /** Seconds per simulation step (240 Hz), like STEP in the shader. */
 const STEP_SECONDS = 1 / 240;
 const MAX_STEPS = 8;
+/**
+ * Share of an edge's error that one pass corrects (before the relaxation of the shader).
+ * These are fractions per iteration, not material constants: they depend on the number of
+ * passes and, for bending, on the resolution, until the solver changes (see docs/physics-fix-plan.md).
+ * The values are what the old viscosity slider gave at its default.
+ */
+const STRETCH_STIFFNESS = 0.93;
+const SHEAR_STIFFNESS = 0.53;
+const BEND_STIFFNESS = 0.0955;
 /** Extra bend stiffness at the maximum thickness. */
 const MAX_STIFFENING = 0.25;
 const MAX_TETHERS = 8;
@@ -162,11 +171,12 @@ export async function createSimulation(renderer: WebGPURenderer) {
     device.queue.writeBuffer(current!.pinTargets, 0, pinTargetData);
   }
 
-  function build(resolution: number, preset: Preset): Buffers {
+  /** `noise` is the random start height of the nodes, a fraction of the spacing. */
+  function build(resolution: number, preset: Preset, noise = 0): Buffers {
     const previousBuffers = current;
     previousBuffers?.ownedBuffers.forEach((buffer) => buffer.destroy());
 
-    const cloth = createCloth(resolution, preset);
+    const cloth = createCloth(resolution, preset, noise);
     const nodeCount = resolution * resolution;
     const byteSize = nodeCount * 16;
     const start = new Float32Array(nodeCount * 4);
@@ -240,13 +250,13 @@ export async function createSimulation(renderer: WebGPURenderer) {
     floats.set(
       [
         cloth.spacing,
-        Math.exp(-(0.4 + 4 * settings.viscosity) * STEP_SECONDS),
+        Math.exp(-settings.airDamping * STEP_SECONDS),
         settings.gravity,
         settings.wind,
         time,
-        1 - settings.viscosity * 0.2,
-        0.6 - settings.viscosity * 0.2,
-        0.12 - settings.viscosity * 0.07 + stiffening,
+        STRETCH_STIFFNESS,
+        SHEAR_STIFFNESS,
+        BEND_STIFFNESS + stiffening,
         settings.terrainRelief,
         (thickness + clearance) * 0.5,
         thickness + clearance,
@@ -255,7 +265,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
       4,
     );
     floats[16] = settings.clothFriction;
-    floats[17] = settings.jitterPercent / 100;
+    floats[17] = settings.internalDamping;
     uints.set(tethers, 20);
     device.queue.writeBuffer(uniforms, 0, floats);
   }

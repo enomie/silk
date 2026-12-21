@@ -22,7 +22,19 @@ export interface Cloth {
   readonly clamps: Map<number, number[]>;
 }
 
-export function createCloth(resolution: number, preset: Preset): Cloth {
+/** Deterministic pseudo random number in [0, 1) for a node. */
+function hash01(n: number): number {
+  let h = Math.imul(n ^ 0x9e3779b9, 747796405) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 2246822519) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * `noise` is the random start height of every node, plus or minus this fraction of the
+ * spacing. The edges keep their even rest length; the noise only breaks the symmetry of the mesh.
+ */
+export function createCloth(resolution: number, preset: Preset, noise = 0): Cloth {
   const count = resolution * resolution;
   const spacing = CLOTH_SIZE / (resolution - 1);
   const positions = new Float32Array(count * 3);
@@ -37,6 +49,7 @@ export function createCloth(resolution: number, preset: Preset): Cloth {
         startY +
         WORLD_SCALE * 0.09 * Math.sin((column / (resolution - 1)) * Math.PI * 2) +
         WORLD_SCALE * 0.06 * Math.cos((row / (resolution - 1)) * Math.PI * 2);
+      positions[i + 1] += noise * spacing * (2 * hash01(row * resolution + column) - 1);
       positions[i + 2] = -CLOTH_SIZE / 2 + row * spacing;
     }
   }

@@ -66,7 +66,7 @@ async function start(): Promise<void> {
   /** Builds the cloth anew, with the pins of the preset or with the given saved ones. */
   function rebuild(next: Preset, savedPins?: readonly SavedPin[]): void {
     preset = next;
-    const { positionAttribute } = simulation.build(settings.resolution, savedPins ? 'drop' : preset);
+    const { positionAttribute } = simulation.build(settings.resolution, savedPins ? 'drop' : preset, settings.noisePercent / 100);
     clothView.build(settings.resolution, positionAttribute);
     if (savedPins) for (const command of restorePins(settings.resolution, savedPins)) simulation.apply(command);
     storeSavedPins();
@@ -260,8 +260,8 @@ async function start(): Promise<void> {
     // Measures the simulation; see docs/development.md. `await probe.run()` in the console.
     const probe = createProbe({
       simulation,
-      build: (resolution, nextPreset) => {
-        clothView.build(resolution, simulation.build(resolution, nextPreset).positionAttribute);
+      build: (resolution, nextPreset, noise) => {
+        clothView.build(resolution, simulation.build(resolution, nextPreset, noise).positionAttribute);
         updateClothView();
         controls.clear();
       },
