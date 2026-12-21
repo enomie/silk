@@ -1,6 +1,6 @@
 import type { Preset } from '../sim/cloth';
 import type { GrabTarget } from '../sim/grab';
-import { edgeStrain, meanY, overlapCount, rmsSpeed } from '../sim/metrics';
+import { crossedShare, edgeStrain, foldOver, meanY, overlapCount, rmsSpeed } from '../sim/metrics';
 import { createSettings, type Settings } from '../settings';
 import type { Simulation } from './simulation';
 
@@ -28,6 +28,8 @@ interface Scenario {
   /** Count overlaps (slow at high resolutions). */
   overlaps: boolean;
   grab?: GrabPlan;
+  /** Starts folded once over itself at this height, so that the upper half lands on the lower one. */
+  foldAt?: number;
 }
 
 const circle = (seconds: number): [number, number, number] => {
@@ -45,6 +47,8 @@ export const SCENARIOS: Scenario[] = [
   { name: 'wave-relax', preset: 'drop', settings: { gravity: 0, terrainRelief: 0 }, seconds: 2, sample: 0.5, overlaps: false },
   // Cloth hanging from its top edge corners in a strong wind.
   { name: 'wind', preset: 'two-pins', settings: { wind: 3 }, seconds: 3, sample: 0.5, overlaps: true },
+  // The upper half falls 10 cm onto the lower one: does it stay on top?
+  { name: 'stack-drop', preset: 'drop', settings: { terrainRelief: 0 }, seconds: 1.5, sample: 0.5, overlaps: true, foldAt: -0.06 },
   {
     name: 'fast-grab',
     preset: 'one-pin',
@@ -76,6 +80,8 @@ export interface ProbeRow {
   /** Highest minus lowest node at the end, m; for wave-relax also after every sample. */
   heightRange: number;
   heightRangeSeries: number[];
+  /** Share of the fold's node pairs that passed through each other (stack-drop only). */
+  crossed?: number;
   /** Collision distance used, m. */
   collisionDistance: number;
   /** Simulation steps per second of wall time (GPU work only). */
@@ -106,6 +112,10 @@ export function createProbe(host: ProbeHost) {
     const center = Math.floor(resolution / 2) * resolution + Math.floor(resolution / 2);
 
     let positions = await simulation.readPositions();
+    if (scenario.foldAt !== undefined) {
+      positions = foldOver(positions, resolution, cloth.spacing, scenario.foldAt);
+      await simulation.writePositions(positions);
+    }
     let strainMax = -Infinity;
     let overlapsMax = 0;
     let fallPeak = 0;
@@ -181,6 +191,7 @@ export function createProbe(host: ProbeHost) {
       minY,
       heightRange: range(after),
       heightRangeSeries,
+      ...(scenario.foldAt !== undefined && { crossed: crossedShare(after, resolution, cloth.spacing) }),
       collisionDistance,
       stepsPerSecond: steps / (wall / 1000),
     };
@@ -216,12 +227,12 @@ export function createProbe(host: ProbeHost) {
     /** The rows as a Markdown table, for docs/development.md. */
     table(rows: readonly ProbeRow[] = state.rows): string {
       const mm = (meters: number) => (meters * 1000).toFixed(1);
-      const header = '| scenario | res | strain max % | strain end % | strain p99 end % | overlaps max | overlaps end | fall peak m/s | rms end mm/s | center y m | min y m | height range mm | cd mm | steps/s |';
+      const header = '| scenario | res | strain max % | strain end % | strain p99 end % | overlaps max | overlaps end | fall peak m/s | rms end mm/s | center y m | min y m | height range mm | cd mm | steps/s | crossed % |';
       const lines = rows.map(
         (row) =>
-          `| ${row.scenario} | ${row.resolution} | ${(row.strainMax * 100).toFixed(2)} | ${(row.strainEnd * 100).toFixed(2)} | ${(row.strainP99End * 100).toFixed(2)} | ${row.overlapsMax} | ${row.overlapsEnd} | ${row.fallPeak.toFixed(2)} | ${mm(row.rmsEnd)} | ${row.centerY.toFixed(3)} | ${row.minY.toFixed(3)} | ${mm(row.heightRange)} | ${mm(row.collisionDistance)} | ${row.stepsPerSecond.toFixed(0)} |`,
+          `| ${row.scenario} | ${row.resolution} | ${(row.strainMax * 100).toFixed(2)} | ${(row.strainEnd * 100).toFixed(2)} | ${(row.strainP99End * 100).toFixed(2)} | ${row.overlapsMax} | ${row.overlapsEnd} | ${row.fallPeak.toFixed(2)} | ${mm(row.rmsEnd)} | ${row.centerY.toFixed(3)} | ${row.minY.toFixed(3)} | ${mm(row.heightRange)} | ${mm(row.collisionDistance)} | ${row.stepsPerSecond.toFixed(0)} | ${row.crossed === undefined ? '' : (row.crossed * 100).toFixed(1)} |`,
       );
-      return [header, `|${' --- |'.repeat(14)}`, ...lines].join('\n');
+      return [header, `|${' --- |'.repeat(15)}`, ...lines].join('\n');
     },
   };
 }

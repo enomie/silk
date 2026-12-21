@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createCloth } from '../src/sim/cloth';
-import { closestPointOnTriangle, edgeStrain, meanY, overlapCount, rmsSpeed } from '../src/sim/metrics';
+import { closestPointOnTriangle, crossedShare, edgeStrain, foldOver, meanY, overlapCount, rmsSpeed } from '../src/sim/metrics';
 
 /** A flat cloth without the start wave. */
 function flat(resolution: number) {
@@ -75,5 +75,21 @@ describe('overlapCount', () => {
       }
     }
     expect(overlapCount(cloth.positions, 32, cloth.spacing, 0.5 * spacing, 3)).toBe(0);
+  });
+});
+
+describe('foldOver and crossedShare', () => {
+  it('folds without stretching and sees no crossing', () => {
+    const cloth = flat(32);
+    const folded = foldOver(cloth.positions, 32, cloth.spacing, 0);
+    expect(edgeStrain(folded, 32, cloth.spacing).max).toBeLessThan(0.02);
+    expect(crossedShare(folded, 32, cloth.spacing)).toBe(0);
+  });
+
+  it('sees layers that changed places', () => {
+    const cloth = flat(32);
+    const folded = foldOver(cloth.positions, 32, cloth.spacing, 0);
+    for (let i = 1; i < folded.length; i += 3) folded[i] = -folded[i]!;
+    expect(crossedShare(folded, 32, cloth.spacing)).toBe(1);
   });
 });
