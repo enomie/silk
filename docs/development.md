@@ -54,9 +54,10 @@ While it runs, the render loop does not advance the simulation; afterwards the u
 | four-pin-hang | 4 pins, 3 s |
 | one-pin-hang | 1 pin in the middle, 3 s |
 | pile-up | drop preset onto the terrain, 4 s |
+| wave-relax | drop preset without gravity and terrain, 2 s: the start wave relaxes through bending alone, so its height range over time shows how stiff the cloth bends |
 | fast-grab | one pin, after 1.5 s the corner is dragged on a circle (about 2.4 m/s) for 1 s |
 
-Columns: strain is the lengthening of row and column edges (`max` over the run and at the end, `p99` at the end without the few edges around clamps). Overlaps are nodes closer than half the collision distance to a triangle of another part of the cloth. Fall peak is the fastest fall of the mean height. `rms end` is the RMS node speed after the run. `cd` is the collision distance.
+Columns: `height range` is the highest minus the lowest node at the end. Strain is the lengthening of row and column edges (`max` over the run and at the end, `p99` at the end without the few edges around clamps). Overlaps are nodes closer than half the collision distance to a triangle of another part of the cloth. Fall peak is the fastest fall of the mean height. `rms end` is the RMS node speed after the run. `cd` is the collision distance.
 
 ### Reference (before the physics fixes, `main` at the Phase 0 commit)
 
@@ -97,3 +98,43 @@ Columns: strain is the lengthening of row and column edges (`max` over the run a
 - **The largest strain grows with the resolution** (8.8 % at 32 to 164 % at 512 with four pins). The edges around the clamps carry it: the clamp's dome (`roundClamp`) drops the boundary by half the clamp radius, which is a few node spacings at high resolutions.
 - **Overlaps appear in the one-pin hang and the fast grab** (up to 1824 nodes at 512), none in the other scenarios.
 - **Not every scenario repeats exactly.** The four-pin hang and the pile-up reproduced bit for bit in a second run; the one-pin hang and the fast grab did not (the grab reads CPU positions that come from a delayed read-back, and the one-pin hang probably through the order of atomics in the hash grid; the latter is not confirmed). Compare these two only roughly.
+
+### After phase 1 (material model)
+
+Same scenarios, branch `phase-1-material`. Changes: no per-edge rest length jitter (start noise instead), stretch, shear and bend averaged per kind of constraint so border nodes are no softer, border nodes lighter (half and quarter cell), `viscosity` split into air damping and internal damping.
+
+| scenario | res | strain max % | strain end % | strain p99 end % | overlaps max | overlaps end | fall peak m/s | rms end mm/s | height range mm |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| free-fall | 32 | 0.70 | 0.00 | 0.00 | 0 | 0 | 1.99 | 0.0 | 0.0 |
+| free-fall | 128 | 0.63 | 0.15 | 0.05 | 0 | 0 | 0.59 | 1.8 | 0.0 |
+| free-fall | 512 | 0.71 | 0.48 | 0.13 | 0 | 0 | 0.17 | 173.4 | 64.1 |
+| four-pin-hang | 32 | 5.65 | 5.61 | 4.26 | 0 | 0 | 0.15 | 0.0 | 131.0 |
+| four-pin-hang | 128 | 17.31 | 17.31 | 5.55 | 0 | 0 | 0.18 | 0.0 | 129.4 |
+| four-pin-hang | 512 | 264.78 | 264.76 | 5.98 | 0 | 0 | 0.15 | 0.0 | 129.8 |
+| one-pin-hang | 32 | 42.58 | 42.58 | 5.83 | 0 | 0 | 0.71 | 50.7 | 635.2 |
+| one-pin-hang | 128 | 42.32 | 42.32 | 5.69 | 2 | 2 | 0.45 | 54.1 | 638.3 |
+| one-pin-hang | 512 | 261.91 | 261.91 | 7.68 | 0 | 0 | 0.17 | 124.1 | 471.6 |
+| pile-up | 32 | 1.52 | 1.37 | 1.33 | 0 | 0 | 0.91 | 1.7 | 258.9 |
+| pile-up | 128 | 13.87 | 1.34 | 1.01 | 0 | 0 | 0.55 | 0.1 | 261.1 |
+| pile-up | 512 | 14.24 | 1.10 | 0.68 | 0 | 0 | 0.17 | 2.4 | 262.9 |
+| fast-grab | 32 | 42.58 | 42.58 | 7.19 | 0 | 0 | 0.71 | 449.9 | 599.5 |
+| fast-grab | 128 | 225.88 | 156.69 | 22.01 | 372 | 74 | 0.45 | 120.9 | 633.9 |
+| fast-grab | 512 | 340.58 | 261.91 | 7.87 | 1701 | 142 | 0.17 | 125.7 | 471.5 |
+
+Wave relaxation, height range of the start wave in millimeters at 0, 0.5, 1, 1.5 and 2 s (no gravity):
+
+| res | before | after |
+| --- | --- | --- |
+| 32 | 64.2, 70.5, 76.8, 75.4, 75.1 | 59.1 at 2 s |
+| 64 | 64.3, 65.6, 64.6, 64.4, 64.4 | 59.4 at 2 s |
+| 128 | 64.3, 64.3, 62.4, 62.1, 62.0 | 61.7 at 2 s |
+| 256 | 64.3, 62.9, 62.6, 62.4, 62.2 | 62.0 at 2 s |
+| 512 | 64.3, 62.4, 62.7, 62.5, 62.4 | 62.1 at 2 s |
+
+What changed:
+
+- The spread of the wave height over the resolutions at 2 s fell from 21 % (62.0 to 75.1 mm) to 5 % (59.1 to 62.1 mm). The "before" row was measured on `main` with the same probe.
+- The strain p99 in free-fall and pile-up fell from 2.3 to 3.6 % to 0 to 1.3 %: most of the old strain was the rest length jitter itself (an edge could be 3 % longer than its neighbor's). The hang scenarios still show 4 to 6 %: the stretch limit is still too weak (phase 4).
+- The strain max of the hang and grab scenarios still grows with the resolution (clamp dome, phase 7), and fall speed is unchanged (phase 3).
+- The one-pin hang and the fast grab still do not repeat exactly; the pile-up repeats bit for bit with start noise.
+- Not covered: this test hardly bends the cloth (the wave loses 3 to 8 % of its height in 2 s), so it shows that the resolution dependence did not get worse, not that bending is now physical.

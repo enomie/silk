@@ -65,12 +65,13 @@ Opened with the gear button. Ranges, defaults and units are defined in [`src/set
 | Softness | soft fade-out of the grab area |
 | Gravity | gravity |
 | Wind | wind strength |
-| Viscosity | viscosity |
+| Air damping | drag on the speed of every node, per second; higher values make the cloth sink and settle more slowly |
+| Internal damping | lets the speed of a node follow its neighbors, which calms ripples but not the motion of the cloth as a whole; 0 = off |
 | Friction | friction of the cloth on itself and between the threads; higher values make pushed-together folds stop sooner |
 | Sheen | silk gloss |
 | Warp gloss | stretched highlight along the warp threads |
 | Weft gloss | second highlight at right angles; the minimum turns it off |
-| Jitter | random deviation of every edge's rest length, plus or minus this many percent; breaks up the regular, row-aligned wrinkles of a perfectly even mesh. 0 = perfectly regular |
+| Start noise | random start height of every node, plus or minus this many percent of the spacing; breaks the symmetry of the mesh. 0 = perfectly regular. Applies when the cloth is built (Restart) |
 | Irregularity | streaks and uneven crossings in the silk (hidden while frozen) |
 | Terrain relief | height of the terrain |
 | Clearance | collision distance relative to the spacing of the nodes |

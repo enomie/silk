@@ -34,7 +34,8 @@ const SLIDERS: [Exclude<SettingName, 'resolution'>, string, number][] = [
   ['grabSoftnessPercent', 'Softness', 5],
   ['gravity', 'Gravity', 0.2],
   ['wind', 'Wind', 0.1],
-  ['viscosity', 'Viscosity', 0.01],
+  ['airDamping', 'Air damping', 0.05],
+  ['internalDamping', 'Internal damping', 0.01],
   ['clothFriction', 'Friction', 0.1],
   ['sheen', 'Sheen', 0.05],
   ['warpGloss', 'Warp gloss', 0.05],
@@ -42,7 +43,7 @@ const SLIDERS: [Exclude<SettingName, 'resolution'>, string, number][] = [
   ['irregularity', 'Irregularity', 0.1],
   ['terrainRelief', 'Terrain relief', 0.05],
   ['clearancePercent', 'Clearance', 1],
-  ['jitterPercent', 'Jitter', 0.1],
+  ['noisePercent', 'Start noise', 0.1],
 ];
 
 const UNITS: Partial<Record<SettingName, string>> = {
@@ -50,7 +51,8 @@ const UNITS: Partial<Record<SettingName, string>> = {
   borderMm: 'mm',
   grabRadiusCm: 'cm',
   grabSoftnessPercent: '%',
-  jitterPercent: '%',
+  noisePercent: '%',
+  airDamping: '/s',
 };
 
 export const SKY_COLOR = '#090d16';

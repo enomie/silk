@@ -68,3 +68,24 @@ describe('limitGrab', () => {
     }
   });
 });
+
+describe('start noise', () => {
+  const heights = (noise: number) => {
+    const cloth = createCloth(16, 'drop', noise);
+    return Array.from({ length: 256 }, (_, node) => cloth.positions[node * 3 + 1]!);
+  };
+
+  it('changes nothing without noise and is the same every time', () => {
+    expect(heights(0)).toEqual(heights(0));
+    expect(heights(0.03)).toEqual(heights(0.03));
+    expect(heights(0.03)).not.toEqual(heights(0));
+  });
+
+  it('stays within the given fraction of the spacing', () => {
+    const spacing = CLOTH_SIZE / 15;
+    const [plain, noisy] = [heights(0), heights(0.03)];
+    const deviations = noisy.map((h, node) => Math.abs(h - plain[node]!));
+    expect(Math.max(...deviations)).toBeLessThanOrEqual(0.03 * spacing + 1e-6);
+    expect(Math.max(...deviations)).toBeGreaterThan(0.01 * spacing);
+  });
+});
