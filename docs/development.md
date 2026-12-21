@@ -190,3 +190,21 @@ The per-step travel cap (`0.5 * collisionDistance`) is what makes the fall speed
 | the same, search radius 3 cd, search every 2nd step | 1.00 / 1.03 | 0/0 | 3/1 | 965/553 | 6291/5891 |
 
 The fourth variant gave an equal fall speed from 64 to 256 (0.69 m/s at 512), but over all scenarios it was clearly worse than `main`: at 256, overlaps in the wind scenario went from 23 to 496 and in the one-pin hang from 54 to 661. So none is adopted. Speed can only be freed once a fast node cannot jump through a triangle: swept vertex-triangle and edge-edge tests.
+
+### Phase 3 experiments: swept tests (not adopted)
+
+Overlaps max/end; `main` is the phase 2 shader. One-pin hang, wind and fast grab do not repeat exactly, so small differences are noise.
+
+| variant | stack-drop 256 | one-pin 256 | wind 256 | fast-grab 256 |
+| --- | --- | --- | --- | --- |
+| `main` (cap, search every 4th step) | 5/2 | 54/54 | 23/23 | 145/145 |
+| swept vertex-triangle, cap | 2/1 | 41/41 | 27/27 | 152/152 |
+| swept vertex-triangle, no cap | 27/20 | 4469/1896 | 1047/610 | 4168/3651 |
+| the same, search every step (3x slower) | 82/71 | 2411/969 | 545/97 | 3023/1692 |
+| swept vertex-triangle and edge-edge, cap | 1716/1716 | 11173/11173 | 248/248 | 10103/10103 |
+
+- The swept vertex-triangle test is about neutral with the cap and does not make it safe to remove the cap.
+- A node can only be tested against the triangles the contact search kept (within 2 cd of where it was, at most 16). Searching more often helps but is not enough: the search, not the narrow test, is what limits fast motion.
+- The edge-edge attempt (each node's four edges against the edges of its contact triangles, pushing only the node) made penetration far worse. The cause was not tracked down; a symmetric, per edge pair formulation is probably needed.
+
+Removing the cap therefore needs a new contact search (sorted grid without slot limit, swept bounds, more contacts), not only new narrow tests.
