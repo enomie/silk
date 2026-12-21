@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createProbe } from './gpu/probe';
 import { createSimulation } from './gpu/simulation';
 import './style.css';
 import { createControls } from './input/controls';
@@ -255,7 +256,19 @@ async function start(): Promise<void> {
     updateClothView();
     pipeline.render();
   });
-  if (import.meta.env.DEV) Object.assign(window, { simulation });
+  if (import.meta.env.DEV) {
+    // Measures the simulation; see docs/development.md. `await probe.run()` in the console.
+    const probe = createProbe({
+      simulation,
+      build: (resolution, nextPreset) => {
+        clothView.build(resolution, simulation.build(resolution, nextPreset).positionAttribute);
+        updateClothView();
+        controls.clear();
+      },
+      restore: () => rebuild(preset, loadSavedPins()),
+    });
+    Object.assign(window, { simulation, probe });
+  }
 }
 
 if ('gpu' in navigator) void start();

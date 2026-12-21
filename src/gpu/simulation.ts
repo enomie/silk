@@ -39,6 +39,8 @@ interface Buffers {
   counters: number;
   staging: GPUBuffer;
   ownedBuffers: GPUBuffer[];
+  /** Created on the first `readPositions`; the probe reads positions fresh instead of through `staging`. */
+  probeStaging?: GPUBuffer;
   /** Bind groups per direction: A to B, B to A, A to normals. */
   aToB: GPUBindGroup;
   bToA: GPUBindGroup;
@@ -99,6 +101,11 @@ export async function createSimulation(renderer: WebGPURenderer) {
   let accumulator = 0;
   let steps = 0;
   let busy = false;
+  /** Resolves when the GPU has finished the last submitted work. */
+  let lastWork: Promise<void> = Promise.resolve();
+  /** While the probe measures, the render loop must not advance the simulation. */
+  let exclusive = false;
+  let probeCall = false;
 
   function uploadPinTargets(): void {
     const { cloth, pinTargets } = current!;
@@ -278,7 +285,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
     );
   }
 
-  return {
+  const api = {
     build,
     /** Steps since the start, for measuring. */
     get steps() {
@@ -306,6 +313,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
 
     /** Simulates the elapsed time in fixed steps, provided the GPU is free. */
     advance(elapsedSeconds: number, settings: Settings, grabTarget?: GrabTarget): void {
+      if (exclusive && !probeCall) return;
       const buffers = current!;
       accumulator = Math.min(accumulator + elapsedSeconds, STEP_SECONDS * MAX_STEPS);
       const dueSteps = Math.floor(accumulator / STEP_SECONDS + 1e-6);
@@ -364,7 +372,66 @@ export async function createSimulation(renderer: WebGPURenderer) {
       device.queue.submit([encoder.finish()]);
       if (read) readBack(buffers);
       busy = true;
-      void device.queue.onSubmittedWorkDone().then(() => (busy = false));
+      lastWork = device.queue.onSubmittedWorkDone().then(() => {
+        busy = false;
+      });
+    },
+
+    /** For the probe: hands the stepping to the caller (true) or back to the render loop (false). */
+    set exclusive(on: boolean) {
+      exclusive = on;
+    },
+
+    /** For the probe: starts the clock at zero so that every run takes the same steps. */
+    resetClock(): void {
+      steps = 0;
+      time = 0;
+      accumulator = 0;
+    },
+
+    /**
+     * For the probe: runs exactly `count` steps and waits until the GPU is done. `grab` is asked
+     * before every chunk of `chunk` steps (a frame) for the grab target, like the render loop does.
+     */
+    async runSteps(count: number, settings: Settings, grab?: (step: number) => GrabTarget | undefined, chunk = MAX_STEPS): Promise<void> {
+      let done = 0;
+      while (done < count) {
+        await lastWork;
+        const size = Math.min(chunk, count - done);
+        probeCall = true;
+        api.advance(size * STEP_SECONDS, settings, grab?.(done));
+        probeCall = false;
+        done += size;
+      }
+      await lastWork;
+    },
+
+    /** For the probe: the positions as they are now, xyz per node. */
+    async readPositions(): Promise<Float32Array> {
+      await lastWork;
+      const buffers = current!;
+      const nodeCount = buffers.cloth.resolution * buffers.cloth.resolution;
+      if (!buffers.probeStaging) {
+        buffers.probeStaging = device.createBuffer({ size: nodeCount * 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+        buffers.ownedBuffers.push(buffers.probeStaging);
+      }
+      const staging = buffers.probeStaging;
+      const encoder = device.createCommandEncoder();
+      encoder.copyBufferToBuffer(buffers.bufferA, 0, staging, 0, nodeCount * 16);
+      device.queue.submit([encoder.finish()]);
+      await staging.mapAsync(GPUMapMode.READ);
+      const data = new Float32Array(staging.getMappedRange());
+      const positions = new Float32Array(nodeCount * 3);
+      for (let node = 0; node < nodeCount; node++) {
+        positions[node * 3] = data[node * 4]!;
+        positions[node * 3 + 1] = data[node * 4 + 1]!;
+        positions[node * 3 + 2] = data[node * 4 + 2]!;
+      }
+      staging.unmap();
+      return positions;
     },
   };
+  return api;
 }
+
+export type Simulation = Awaited<ReturnType<typeof createSimulation>>;
