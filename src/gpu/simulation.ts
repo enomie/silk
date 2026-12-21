@@ -1,0 +1,370 @@
+import { StorageBufferAttribute, type WebGPURenderer } from 'three/webgpu';
+import { createCloth, limitGrab, movePins, addPin, removePin, releaseAllPins, rotatePins, type Cloth, type Preset } from '../sim/cloth';
+import type { Command } from '../sim/commands';
+import type { GrabTarget } from '../sim/grab';
+import { SETTINGS, type Settings } from '../settings';
+import shader from './cloth.wgsl?raw';
+
+/** Seconds per simulation step (240 Hz), like STEP in the shader. */
+const STEP_SECONDS = 1 / 240;
+const MAX_STEPS = 8;
+/** Extra bend stiffness at the maximum thickness. */
+const MAX_STIFFENING = 0.25;
+const MAX_TETHERS = 8;
+/** Passes of the hard stretch limit per step; must be even. */
+const LIMIT_PASSES = 8;
+/** Where many layers meet, many quads share one bucket. */
+const SLOTS = 128;
+/** Triangles remembered per node, matches CONTACTS in the shader. */
+const CONTACTS = 16;
+const MAX_BUCKETS = 1 << 17;
+const UNIFORMS_BYTES = 112;
+const PASSES = ['integrate', 'solve', 'limit', 'insert', 'find', 'collide', 'finalize', 'normals'] as const;
+type Pass = (typeof PASSES)[number];
+
+interface GrabMember {
+  node: number;
+  weight: number;
+  /** Position of the member relative to the grabbed node, so the area keeps its shape. */
+  offset: number[];
+}
+
+interface Buffers {
+  cloth: Cloth;
+  positionAttribute: StorageBufferAttribute;
+  normalAttribute: StorageBufferAttribute;
+  pinTargets: GPUBuffer;
+  hashGrid: GPUBuffer;
+  /** Length of the bucket counters at the start of hashGrid, in bytes. */
+  counters: number;
+  staging: GPUBuffer;
+  ownedBuffers: GPUBuffer[];
+  /** Bind groups per direction: A to B, B to A, A to normals. */
+  aToB: GPUBindGroup;
+  bToA: GPUBindGroup;
+  aToNormals: GPUBindGroup;
+  /** Ping-pong buffer A: holds the positions after each step. */
+  bufferA: GPUBuffer;
+  reading: boolean;
+}
+
+/** Cloth simulation in WebGPU compute. The CPU only keeps a copy for pins and hit tests. */
+export async function createSimulation(renderer: WebGPURenderer) {
+  // Share the renderer's device so that it can draw the buffers directly.
+  const backend = renderer.backend as unknown as {
+    device: GPUDevice;
+    createStorageAttribute(attribute: StorageBufferAttribute): void;
+    get(attribute: StorageBufferAttribute): { buffer: GPUBuffer };
+  };
+  const { device } = backend;
+  const module = device.createShaderModule({ code: shader });
+  const types: GPUBufferBindingType[] = ['uniform', 'read-only-storage', 'storage', 'storage', 'read-only-storage', 'storage', 'storage'];
+  const layout = device.createBindGroupLayout({
+    entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),
+  });
+  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+  const pipelines = Object.fromEntries(
+    await Promise.all(
+      PASSES.map(async (entryPoint) => [
+        entryPoint,
+        await device.createComputePipelineAsync({ layout: pipelineLayout, compute: { module, entryPoint } }),
+      ]),
+    ),
+  ) as Record<Pass, GPUComputePipeline>;
+  // Levels, from far to near. A level is used while its stride is at most resolution / 32,
+  // so the largest resolution (512) needs stride 16 at most.
+  const levels = await Promise.all(
+    [16, 8, 4, 2].map(async (stride) => ({
+      stride,
+      pipeline: await device.createComputePipelineAsync({
+        layout: pipelineLayout,
+        compute: { module, entryPoint: 'coarse', constants: { STRIDE: stride } },
+      }),
+    })),
+  );
+
+  const uniforms = device.createBuffer({ size: UNIFORMS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const floats = new Float32Array(UNIFORMS_BYTES / 4);
+  const uints = new Uint32Array(floats.buffer);
+
+  let current: Buffers | undefined;
+  let tethers: number[] = [];
+  let pinNodes: number[] = [];
+  /** 1 for every node in a clamp; the CPU decides where it is. */
+  let clamped = new Uint8Array(0);
+  let pinTargetData = new Float32Array(0);
+  let grabMembers: GrabMember[] = [];
+  let grabbedNode = -1;
+  let time = 0;
+  let accumulator = 0;
+  let steps = 0;
+  let busy = false;
+
+  function uploadPinTargets(): void {
+    const { cloth, pinTargets } = current!;
+    pinTargetData = new Float32Array(cloth.pinFlags.length * 4);
+    const data = pinTargetData;
+    pinNodes = [...cloth.clamps.keys()];
+    clamped = new Uint8Array(cloth.pinFlags.length);
+    for (const node of [...cloth.clamps.values()].flat()) {
+      clamped[node] = 1;
+      data.set(cloth.positions.subarray(node * 3, node * 3 + 3), node * 4);
+      data[node * 4 + 3] = 1;
+    }
+    device.queue.writeBuffer(pinTargets, 0, data);
+    // At most MAX_TETHERS pins limit the reach, spread evenly over all pins.
+    const tetherStride = Math.max(1, Math.ceil(pinNodes.length / MAX_TETHERS));
+    tethers = pinNodes.filter((_, index) => index % tetherStride === 0);
+  }
+
+  /** The grab area keeps its shape and fades out softly. Radius in meters, softness 0..1. */
+  function buildGrabArea(centerNode: number, radius: number, softness: number): void {
+    const { resolution, spacing, positions } = current!.cloth;
+    const reach = Math.ceil(radius / spacing);
+    const centerRow = Math.floor(centerNode / resolution);
+    const centerColumn = centerNode % resolution;
+    grabMembers = [];
+    for (let row = Math.max(0, centerRow - reach); row <= Math.min(resolution - 1, centerRow + reach); row++) {
+      for (let column = Math.max(0, centerColumn - reach); column <= Math.min(resolution - 1, centerColumn + reach); column++) {
+        const distance = (Math.hypot(row - centerRow, column - centerColumn) * spacing) / radius;
+        const node = row * resolution + column;
+        if (distance >= 1 || clamped[node]) continue;
+        const offset = [0, 1, 2].map((axis) => positions[node * 3 + axis]! - positions[centerNode * 3 + axis]!);
+        // Full weight inside, the outer part fades out.
+        const fade = softness > 0 ? Math.min(1, (1 - distance) / softness) : 1;
+        grabMembers.push({ node, weight: fade * fade * (3 - 2 * fade), offset });
+      }
+    }
+  }
+
+  function applyGrab(settings: Settings, grabTarget: GrabTarget | undefined): void {
+    if ((grabTarget?.node ?? -1) !== grabbedNode) {
+      for (const { node } of grabMembers) if (!clamped[node]) pinTargetData.fill(0, node * 4, node * 4 + 4);
+      grabMembers = [];
+      grabbedNode = grabTarget?.node ?? -1;
+      // Settings are in centimeters and percent; the grab area works in meters and 0..1.
+      if (grabTarget) buildGrabArea(grabTarget.node, settings.grabRadiusCm / 100, settings.grabSoftnessPercent / 100);
+      else device.queue.writeBuffer(current!.pinTargets, 0, pinTargetData);
+    }
+    if (!grabTarget) return;
+    const target = limitGrab(current!.cloth, [grabTarget.x, grabTarget.y, grabTarget.z], grabMembers, tethers);
+    for (const { node, weight, offset } of grabMembers) {
+      // A negative w marks a grabbed node; its magnitude is the weight.
+      pinTargetData.set([...target.map((value, axis) => value + offset[axis]!), -weight], node * 4);
+    }
+    device.queue.writeBuffer(current!.pinTargets, 0, pinTargetData);
+  }
+
+  function build(resolution: number, preset: Preset): Buffers {
+    const previousBuffers = current;
+    previousBuffers?.ownedBuffers.forEach((buffer) => buffer.destroy());
+
+    const cloth = createCloth(resolution, preset);
+    const nodeCount = resolution * resolution;
+    const byteSize = nodeCount * 16;
+    const start = new Float32Array(nodeCount * 4);
+    for (let node = 0; node < nodeCount; node++) start.set(cloth.positions.subarray(node * 3, node * 3 + 3), node * 4);
+
+    const positionAttribute = new StorageBufferAttribute(start, 4);
+    const normalAttribute = new StorageBufferAttribute(new Float32Array(nodeCount * 4), 4);
+    backend.createStorageAttribute(positionAttribute);
+    backend.createStorageAttribute(normalAttribute);
+    const bufferA = backend.get(positionAttribute).buffer;
+    const normalsBuffer = backend.get(normalAttribute).buffer;
+
+    const ownedBuffers: GPUBuffer[] = [];
+    const createOwned = (bytes: number, usage: number) => {
+      const created = device.createBuffer({ size: bytes, usage });
+      ownedBuffers.push(created);
+      return created;
+    };
+    const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+    const bufferB = createOwned(byteSize, storage);
+    const previousBuffer = createOwned(byteSize, storage);
+    const pinTargets = createOwned(byteSize, storage);
+    let bucketCount = 1024;
+    // Capped, otherwise the hash grid exceeds the GPU's buffer limit at 512².
+    while (bucketCount < nodeCount * 2 && bucketCount < MAX_BUCKETS) bucketCount *= 2;
+    const hashGrid = createOwned(bucketCount * (SLOTS + 1) * 4, storage);
+    const contacts = createOwned(nodeCount * (CONTACTS + 1) * 4, storage);
+    const staging = createOwned(byteSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
+    device.queue.writeBuffer(previousBuffer, 0, start);
+
+    // Binding order must match the @binding numbers in cloth.wgsl.
+    const createBindGroup = (source: GPUBuffer, destination: GPUBuffer) =>
+      device.createBindGroup({
+        layout,
+        entries: [uniforms, source, destination, previousBuffer, pinTargets, hashGrid, contacts].map((resource, binding) => ({
+          binding,
+          resource: { buffer: resource },
+        })),
+      });
+
+    current = {
+      cloth, positionAttribute, normalAttribute, pinTargets, hashGrid, counters: bucketCount * 4, staging, ownedBuffers, bufferA,
+      aToB: createBindGroup(bufferA, bufferB), bToA: createBindGroup(bufferB, bufferA), aToNormals: createBindGroup(bufferA, normalsBuffer),
+      reading: false,
+    };
+    uploadPinTargets();
+    accumulator = 0;
+    grabMembers = [];
+    grabbedNode = -1;
+    return current;
+  }
+
+  function writeUniforms(settings: Settings): void {
+    const { cloth } = current!;
+    const nodeCount = cloth.resolution * cloth.resolution;
+    floats.fill(0);
+    // Settings are in UI units; the shader works in meters (one scene unit is one meter).
+    const thickness = settings.thicknessMm / 1000;
+    const clearance = cloth.spacing * (settings.clearancePercent / 100);
+    // Thicker cloth is harder to bend: 0 at the minimum thickness, MAX_STIFFENING at the maximum.
+    const { min, max } = SETTINGS.thicknessMm;
+    const stiffening = MAX_STIFFENING * ((settings.thicknessMm - min) / (max - min));
+    uints[0] = cloth.resolution;
+    uints[1] = nodeCount;
+    // Thick cloth at a high resolution: a collision mesh of every n-th node is enough as an obstacle.
+    const collisionDistance = thickness + clearance;
+    // At most resolution - 1: a larger stride would leave no complete quad and disable collision.
+    uints[2] = Math.min(cloth.resolution - 1, Math.max(1, Math.floor(collisionDistance / cloth.spacing / 1.5)));
+    uints[3] = tethers.length;
+    // Order matches spacing..floorFriction in the Uniforms struct.
+    floats.set(
+      [
+        cloth.spacing,
+        Math.exp(-(0.4 + 4 * settings.viscosity) * STEP_SECONDS),
+        settings.gravity,
+        settings.wind,
+        time,
+        1 - settings.viscosity * 0.2,
+        0.6 - settings.viscosity * 0.2,
+        0.12 - settings.viscosity * 0.07 + stiffening,
+        settings.terrainRelief,
+        (thickness + clearance) * 0.5,
+        thickness + clearance,
+        1 - Math.exp(-30 * STEP_SECONDS),
+      ],
+      4,
+    );
+    floats[16] = settings.clothFriction;
+    floats[17] = settings.jitterPercent / 100;
+    uints.set(tethers, 20);
+    device.queue.writeBuffer(uniforms, 0, floats);
+  }
+
+  function readBack(buffers: Buffers): void {
+    void buffers.staging.mapAsync(GPUMapMode.READ).then(
+      () => {
+        // A rebuild replaced these buffers while the read was pending: `clamped` no longer fits them.
+        if (buffers !== current) {
+          buffers.reading = false;
+          return;
+        }
+        const data = new Float32Array(buffers.staging.getMappedRange());
+        const { positions } = buffers.cloth;
+        // Clamped nodes belong to the CPU, an older result must not reset them.
+        for (let node = 0; node < clamped.length; node++) {
+          if (clamped[node]) continue;
+          positions[node * 3] = data[node * 4]!;
+          positions[node * 3 + 1] = data[node * 4 + 1]!;
+          positions[node * 3 + 2] = data[node * 4 + 2]!;
+        }
+        buffers.staging.unmap();
+        buffers.reading = false;
+      },
+      // The buffer was discarded during a rebuild.
+      () => {},
+    );
+  }
+
+  return {
+    build,
+    /** Steps since the start, for measuring. */
+    get steps() {
+      return steps;
+    },
+    get cloth() {
+      return current!.cloth;
+    },
+    get pinNodes() {
+      return pinNodes;
+    },
+
+    apply(command: Command): void {
+      const { cloth } = current!;
+      if (command.type === 'addPin') addPin(cloth, command.node);
+      else if (command.type === 'removePin') removePin(cloth, command.node);
+      else if (command.type === 'move') movePins(cloth, command.targets);
+      else if (command.type === 'rotate') rotatePins(cloth, command.nodes, command.quaternion);
+      else releaseAllPins(cloth);
+      uploadPinTargets();
+      // The grab area is determined again on the next step.
+      grabMembers = [];
+      grabbedNode = -1;
+    },
+
+    /** Simulates the elapsed time in fixed steps, provided the GPU is free. */
+    advance(elapsedSeconds: number, settings: Settings, grabTarget?: GrabTarget): void {
+      const buffers = current!;
+      accumulator = Math.min(accumulator + elapsedSeconds, STEP_SECONDS * MAX_STEPS);
+      const dueSteps = Math.floor(accumulator / STEP_SECONDS + 1e-6);
+      if (busy || dueSteps === 0) return;
+      accumulator -= dueSteps * STEP_SECONDS;
+      time += dueSteps * STEP_SECONDS;
+      writeUniforms(settings);
+      applyGrab(settings, grabTarget);
+
+      const nodeCount = buffers.cloth.resolution * buffers.cloth.resolution;
+      const groups = Math.ceil(nodeCount / 64);
+      const encoder = device.createCommandEncoder();
+      let pass = encoder.beginComputePass();
+      const activeLevels = levels.filter(({ stride }) => stride <= buffers.cloth.resolution / 32);
+      const run = (name: Pass | GPUComputePipeline, bindGroup: GPUBindGroup) => {
+        pass.setPipeline(typeof name === 'string' ? pipelines[name] : name);
+        pass.setBindGroup(0, bindGroup);
+        pass.dispatchWorkgroups(groups);
+      };
+
+      for (let due = 0; due < dueSteps; due++) {
+        // The contact search is expensive and only runs every fourth step (60 Hz).
+        const search = steps++ % 4 === 0;
+        run('integrate', buffers.aToB);
+        // One pass per level. With an odd number the finest runs twice,
+        // so that the result ends up in B again.
+        const sequence = activeLevels.length % 2 ? [...activeLevels, activeLevels.at(-1)!] : activeLevels;
+        sequence.forEach(({ pipeline }, index) => run(pipeline, index % 2 ? buffers.aToB : buffers.bToA));
+        // The direction alternates; the result must be in B before finalize.
+        run('solve', buffers.bToA);
+        run('solve', buffers.aToB);
+        run('solve', buffers.bToA);
+        // Hard stretch limit; an even number of passes keeps the result in A.
+        for (let pass = 0; pass < LIMIT_PASSES; pass += 2) {
+          run('limit', buffers.aToB);
+          run('limit', buffers.bToA);
+        }
+        if (search) {
+          pass.end();
+          encoder.clearBuffer(buffers.hashGrid, 0, buffers.counters);
+          pass = encoder.beginComputePass();
+          run('insert', buffers.aToB);
+          run('find', buffers.aToB);
+        }
+        run('collide', buffers.aToB);
+        run('finalize', buffers.bToA);
+      }
+      run('normals', buffers.aToNormals);
+      pass.end();
+
+      const read = !buffers.reading;
+      if (read) {
+        buffers.reading = true;
+        encoder.copyBufferToBuffer(buffers.bufferA, 0, buffers.staging, 0, nodeCount * 16);
+      }
+      device.queue.submit([encoder.finish()]);
+      if (read) readBack(buffers);
+      busy = true;
+      void device.queue.onSubmittedWorkDone().then(() => (busy = false));
+    },
+  };
+}

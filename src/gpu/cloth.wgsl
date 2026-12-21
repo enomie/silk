@@ -1,0 +1,454 @@
+// Field order, binding numbers and entry point names are mirrored by simulation.ts.
+struct Uniforms {
+  resolution: u32, nodeCount: u32, collisionStride: u32, tetherCount: u32,
+  spacing: f32, velocityKeep: f32, gravity: f32, wind: f32,
+  time: f32, stretch: f32, shear: f32, bend: f32,
+  terrainRelief: f32, floorMargin: f32, collisionDistance: f32, floorFriction: f32,
+  clothFriction: f32, jitter: f32,
+  tethers: array<vec4u, 2>,
+}
+
+@group(0) @binding(0) var<uniform> U: Uniforms;
+@group(0) @binding(1) var<storage, read> src: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> dst: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> previous: array<vec4f>;
+/** xyz: target position, w: 1 if pinned, negative if grabbed (magnitude = weight). */
+@group(0) @binding(4) var<storage, read> pinTargets: array<vec4f>;
+/** First the count of every bucket, followed by SLOTS quads per bucket. */
+@group(0) @binding(5) var<storage, read_write> hashGrid: array<atomic<u32>>;
+/** Per node: count, then CONTACTS nearby triangles (2 * quad + half). */
+@group(0) @binding(6) var<storage, read_write> contacts: array<u32>;
+
+/** Seconds per step, like STEP_SECONDS in simulation.ts. */
+const STEP: f32 = 1.0 / 240.0;
+/** Movement per step below which the cloth comes to rest, about 1 cm/s. */
+const CREEP: f32 = 4e-5;
+const SLOTS: u32 = 128u;
+const CONTACTS: u32 = 16u;
+/** Scale of the scene, like WORLD_SCALE in sim/cloth.ts. */
+const WORLD_SCALE: f32 = 0.9 / 4.2;
+
+/**
+ * Rest length factor of the edge between two nodes, 1 - jitter to 1 + jitter (zero mean:
+ * a one-sided slack only adds cloth and makes the regular wrinkles stronger). Both ends
+ * of an edge get the same value, and it never changes, so the cloth stays the same from run to run.
+ */
+fn edgeSlack(a: u32, b: u32) -> f32 {
+  var h = (min(a, b) * 747796405u) ^ (max(a, b) * 2891336453u);
+  h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+  h = (h >> 22u) ^ h;
+  return 1.0 + U.jitter * (2.0 * f32(h & 0xffffu) / 65535.0 - 1.0);
+}
+
+fn nodeCoords(node: u32) -> vec2i {
+  return vec2i(i32(node % U.resolution), i32(node / U.resolution));
+}
+
+/** Node at the given coordinates (x: column, y: row), clamped to the cloth. */
+fn nodeAt(coords: vec2i) -> u32 {
+  let clamped = clamp(coords, vec2i(0), vec2i(i32(U.resolution) - 1));
+  return u32(clamped.y) * U.resolution + u32(clamped.x);
+}
+
+/** Pulls grabbed nodes to the target, more weakly at the edge of the grab area. */
+fn pullTowardsGrab(position: vec3f, pinTarget: vec4f) -> vec3f {
+  return mix(position, pinTarget.xyz, clamp(-pinTarget.w, 0.0, 1.0) * 0.25);
+}
+
+@compute @workgroup_size(64)
+fn integrate(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let pinTarget = pinTargets[node];
+  if (pinTarget.w > 0.5) {
+    dst[node] = vec4f(pinTarget.xyz, 1.0);
+    previous[node] = vec4f(pinTarget.xyz, 1.0);
+    return;
+  }
+  let position = src[node].xyz;
+  let coords = nodeCoords(node);
+  // Position change per column step and per row step.
+  let dColumn = src[nodeAt(coords + vec2i(1, 0))].xyz - src[nodeAt(coords - vec2i(1, 0))].xyz;
+  let dRow = src[nodeAt(coords + vec2i(0, 1))].xyz - src[nodeAt(coords - vec2i(0, 1))].xyz;
+  let rawNormal = cross(dRow, dColumn);
+  let normal = rawNormal / max(length(rawNormal), 1e-9);
+  let gust = 0.65 + 0.35 * sin(U.time * 1.9 + (position.x * 1.3 + position.z * 1.1) / WORLD_SCALE) * cos(U.time * 1.2 - position.z * 0.9 / WORLD_SCALE);
+  let wind = U.wind * gust * 0.22;
+  let acceleration = vec3f(
+    wind * (0.85 + 0.35 * normal.x),
+    wind * 0.25 * normal.y - U.gravity,
+    wind * (0.45 + 0.35 * normal.z),
+  );
+  let velocity = (position - previous[node].xyz) * U.velocityKeep;
+  // Friction between the threads: it stops creeping, fast motion hardly feels it.
+  let rest = mix(0.9, 1.0, min(length(velocity) / CREEP, 1.0));
+  var travel = velocity * rest + acceleration * STEP * STEP;
+  // No step farther than half the collision distance, otherwise the node skips a layer.
+  travel *= min(1.0, 0.5 * U.collisionDistance / max(length(travel), 1e-9));
+  var next = position + travel;
+  next = pullTowardsGrab(next, pinTarget);
+  dst[node] = vec4f(next, 1.0);
+  previous[node] = vec4f(position, 1.0);
+}
+
+/** Jacobi: every node reads the old neighbors and writes only itself. */
+@compute @workgroup_size(64)
+fn solve(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let position = src[node].xyz;
+  // Pinned nodes do not give way.
+  if (pinTargets[node].w > 0.5) {
+    dst[node] = vec4f(position, 1.0);
+    return;
+  }
+  let coords = nodeCoords(node);
+  let neighborOffsets = array<vec2i, 12>(
+    vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1),
+    vec2i(1, 1), vec2i(-1, -1), vec2i(1, -1), vec2i(-1, 1),
+    vec2i(2, 0), vec2i(-2, 0), vec2i(0, 2), vec2i(0, -2),
+  );
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 12; i++) {
+    let neighborCoords = coords + neighborOffsets[i];
+    if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
+    let neighbor = nodeAt(neighborCoords);
+    let offset = src[neighbor].xyz - position;
+    let dist = length(offset);
+    if (dist < 1e-7) { continue; }
+    var rest = U.spacing;
+    var stiffness = U.stretch;
+    if (i >= 8) {
+      rest = U.spacing * 2.0;
+      stiffness = U.bend;
+    } else if (i >= 4) {
+      rest = U.spacing * 1.41421356;
+      stiffness = U.shear;
+    }
+    rest *= edgeSlack(node, neighbor);
+    let share = select(0.5, 1.0, pinTargets[neighbor].w > 0.5);
+    sum += offset * ((dist - rest) / dist) * stiffness * share;
+  }
+  dst[node] = vec4f(position + sum * 0.3, 1.0);
+}
+
+/** Longest an edge may get, relative to its rest length: silk cannot be pulled apart. */
+const MAX_STRETCH: f32 = 1.01;
+
+/**
+ * Hard stretch limit on the row and column edges. Jacobi: every node moves towards
+ * its neighbors by half of what an edge exceeds the limit (all of it if the
+ * neighbor is pinned). Only lengthening is corrected, so folds stay possible.
+ */
+@compute @workgroup_size(64)
+fn limit(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let position = src[node].xyz;
+  if (pinTargets[node].w > 0.5) {
+    dst[node] = vec4f(position, 1.0);
+    return;
+  }
+  let coords = nodeCoords(node);
+  let directions = array<vec2i, 4>(vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1));
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 4; i++) {
+    let neighborCoords = coords + directions[i];
+    if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
+    let neighbor = nodeAt(neighborCoords);
+    let offset = src[neighbor].xyz - position;
+    let dist = length(offset);
+    let excess = dist - U.spacing * MAX_STRETCH * edgeSlack(node, neighbor);
+    if (excess <= 0.0 || dist < 1e-7) { continue; }
+    let share = select(0.5, 1.0, pinTargets[neighbor].w > 0.5);
+    sum += offset / dist * excess * share;
+  }
+  dst[node] = vec4f(position + sum, 1.0);
+}
+
+/** Node distance of the coarse level (a level stride, set per pipeline from simulation.ts). */
+override STRIDE: i32 = 2;
+
+/**
+ * Coarse level: otherwise a correction only travels a few nodes per pass, which
+ * makes high resolutions soft. Tension only acts against stretching so that folds
+ * remain possible; bending stiffens the cloth as at a low resolution.
+ */
+@compute @workgroup_size(64)
+fn coarse(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let position = src[node].xyz;
+  if (pinTargets[node].w > 0.5) {
+    dst[node] = vec4f(position, 1.0);
+    return;
+  }
+  let coords = nodeCoords(node);
+  let directions = array<vec2i, 12>(
+    vec2i(1, 0), vec2i(-1, 0), vec2i(0, 1), vec2i(0, -1),
+    vec2i(1, 1), vec2i(-1, -1), vec2i(1, -1), vec2i(-1, 1),
+    vec2i(2, 0), vec2i(-2, 0), vec2i(0, 2), vec2i(0, -2),
+  );
+  var sum = vec3f(0.0);
+  for (var i = 0; i < 12; i++) {
+    let neighborCoords = coords + directions[i] * STRIDE;
+    if (any(neighborCoords < vec2i(0)) || any(neighborCoords >= vec2i(i32(U.resolution)))) { continue; }
+    let neighbor = nodeAt(neighborCoords);
+    let offset = src[neighbor].xyz - position;
+    let dist = length(offset);
+    let rest = U.spacing * f32(STRIDE) * length(vec2f(directions[i]));
+    var stiffness = U.stretch;
+    if (i >= 8) { stiffness = U.bend; } else if (i >= 4) { stiffness = U.shear; }
+    if (dist < 1e-7 || (i < 8 && dist <= rest)) { continue; }
+    let share = select(0.5, 1.0, pinTargets[neighbor].w > 0.5);
+    sum += offset * ((dist - rest) / dist) * stiffness * share;
+  }
+  dst[node] = vec4f(position + sum * 0.3, 1.0);
+}
+
+fn bucketOf(cell: vec3i) -> u32 {
+  let h = (u32(cell.x) * 73856093u) ^ (u32(cell.y) * 19349663u) ^ (u32(cell.z) * 83492791u);
+  return h % (arrayLength(&hashGrid) / (SLOTS + 1u));
+}
+
+/** Index in hashGrid of the first slot of a bucket. */
+fn bucketSlots(bucket: u32) -> u32 {
+  return arrayLength(&hashGrid) / (SLOTS + 1u) + bucket * SLOTS;
+}
+
+/** Edge length of a hash grid cell: twice the reach within which a quad is remembered. */
+fn cellSize() -> f32 {
+  return 2.0 * (2.0 * U.collisionDistance + 0.75 * f32(U.collisionStride) * U.spacing);
+}
+
+/** Enters every quad under its center, named after its first node. */
+@compute @workgroup_size(64)
+fn insert(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let coords = nodeCoords(node);
+  let stride = i32(U.collisionStride);
+  if (any(coords % stride != vec2i(0)) || any(coords + stride >= vec2i(i32(U.resolution)))) { return; }
+  let center = 0.25 * (src[node].xyz + src[nodeAt(coords + vec2i(stride, 0))].xyz
+    + src[nodeAt(coords + vec2i(0, stride))].xyz + src[nodeAt(coords + vec2i(stride))].xyz);
+  let bucket = bucketOf(vec3i(floor(center / cellSize())));
+  let slot = atomicAdd(&hashGrid[bucket], 1u);
+  if (slot < SLOTS) {
+    atomicStore(&hashGrid[bucketSlots(bucket) + slot], node);
+  }
+}
+
+/** Barycentric weights of the point in the triangle abc closest to p. */
+fn closestPoint(p: vec3f, a: vec3f, b: vec3f, c: vec3f) -> vec3f {
+  let ab = b - a;
+  let ac = c - a;
+  let ap = p - a;
+  let d1 = dot(ab, ap);
+  let d2 = dot(ac, ap);
+  if (d1 <= 0.0 && d2 <= 0.0) { return vec3f(1.0, 0.0, 0.0); }
+  let bp = p - b;
+  let d3 = dot(ab, bp);
+  let d4 = dot(ac, bp);
+  if (d3 >= 0.0 && d4 <= d3) { return vec3f(0.0, 1.0, 0.0); }
+  let vc = d1 * d4 - d3 * d2;
+  if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+    let v = d1 / (d1 - d3);
+    return vec3f(1.0 - v, v, 0.0);
+  }
+  let cp = p - c;
+  let d5 = dot(ab, cp);
+  let d6 = dot(ac, cp);
+  if (d6 >= 0.0 && d5 <= d6) { return vec3f(0.0, 0.0, 1.0); }
+  let vb = d5 * d2 - d1 * d6;
+  if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+    let w = d2 / (d2 - d6);
+    return vec3f(1.0 - w, 0.0, w);
+  }
+  let va = d3 * d6 - d5 * d4;
+  if (va <= 0.0 && d4 >= d3 && d5 >= d6) {
+    let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    return vec3f(0.0, 1.0 - w, w);
+  }
+  let total = 1.0 / (va + vb + vc);
+  return vec3f(1.0 - (vb + vc) * total, vb * total, vc * total);
+}
+
+/** The three nodes of a triangle; two triangles per quad, quads named after their first node. */
+fn triangleNodes(triangleId: u32) -> vec3u {
+  let quadCoords = nodeCoords(triangleId / 2u);
+  let stride = i32(U.collisionStride);
+  let right = nodeAt(quadCoords + vec2i(stride, 0));
+  let down = nodeAt(quadCoords + vec2i(0, stride));
+  if (triangleId % 2u == 0u) { return vec3u(triangleId / 2u, down, right); }
+  return vec3u(right, down, nodeAt(quadCoords + vec2i(stride)));
+}
+
+/** Remembers for every node the nearest triangles of other layers for the next steps. */
+@compute @workgroup_size(64)
+fn find(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let contactStart = node * (CONTACTS + 1u);
+  let position = src[node].xyz;
+  let coords = nodeCoords(node);
+  let stride = i32(U.collisionStride);
+  // Whatever is closer than the collision distance in the flat cloth does not repel.
+  let near = i32(ceil(U.collisionDistance / U.spacing)) + 1;
+  let first = vec3i(floor(position / cellSize() - 0.5));
+  var contactCount = 0u;
+  var distances: array<f32, CONTACTS>;
+  var seen: array<u32, 8>;
+  for (var corner = 0u; corner < 8u; corner++) {
+    let bucket = bucketOf(first + vec3i(i32(corner & 1u), i32((corner >> 1u) & 1u), i32((corner >> 2u) & 1u)));
+    seen[corner] = bucket;
+    var duplicate = false;
+    for (var earlier = 0u; earlier < corner; earlier++) { duplicate = duplicate || seen[earlier] == bucket; }
+    if (duplicate) { continue; }
+    let quadCount = min(atomicLoad(&hashGrid[bucket]), SLOTS);
+    for (var slotIndex = 0u; slotIndex < quadCount; slotIndex++) {
+      let quadNode = atomicLoad(&hashGrid[bucketSlots(bucket) + slotIndex]);
+      let quadCoords = nodeCoords(quadNode);
+      if (all(coords >= quadCoords - near) && all(coords <= quadCoords + stride + near)) { continue; }
+      for (var triangleHalf = 0u; triangleHalf < 2u; triangleHalf++) {
+        let nodes = triangleNodes(quadNode * 2u + triangleHalf);
+        let a = src[nodes.x].xyz;
+        let b = src[nodes.y].xyz;
+        let c = src[nodes.z].xyz;
+        let weights = closestPoint(position, a, b, c);
+        let dist = distance(position, weights.x * a + weights.y * b + weights.z * c);
+        if (dist >= 2.0 * U.collisionDistance) { continue; }
+        // When the list is full, a nearer triangle replaces the farthest one.
+        var slot = contactCount;
+        if (contactCount < CONTACTS) {
+          contactCount++;
+        } else {
+          slot = 0u;
+          for (var other = 1u; other < CONTACTS; other++) {
+            if (distances[other] > distances[slot]) { slot = other; }
+          }
+          if (dist >= distances[slot]) { continue; }
+        }
+        distances[slot] = dist;
+        contacts[contactStart + 1u + slot] = quadNode * 2u + triangleHalf;
+      }
+    }
+  }
+  contacts[contactStart] = contactCount;
+}
+
+/**
+ * Keeps every node at the collision distance from the remembered triangles. Which
+ * side it stays on (orientation) is decided by its position in the previous step:
+ * a node that slipped through is pushed back.
+ */
+@compute @workgroup_size(64)
+fn collide(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let position = src[node].xyz;
+  if (pinTargets[node].w > 0.5) {
+    dst[node] = vec4f(position, 1.0);
+    return;
+  }
+  let contactStart = node * (CONTACTS + 1u);
+  let previousPosition = previous[node].xyz;
+  var push = vec3f(0.0);
+  var velocity = vec3f(0.0);
+  var totalWeight = 0.0;
+  var touching = 0.0;
+  for (var contact = 0u; contact < contacts[contactStart]; contact++) {
+    let nodes = triangleNodes(contacts[contactStart + 1u + contact]);
+    let a = src[nodes.x].xyz;
+    let b = src[nodes.y].xyz;
+    let c = src[nodes.z].xyz;
+    let weights = closestPoint(position, a, b, c);
+    let offset = position - (weights.x * a + weights.y * b + weights.z * c);
+    let dist = length(offset);
+    let normal = cross(b - a, c - a);
+    let area = length(normal);
+    if (area < 1e-12) { continue; }
+    let unit = normal / area;
+    let previousA = previous[nodes.x].xyz;
+    let previousB = previous[nodes.y].xyz;
+    let previousC = previous[nodes.z].xyz;
+    let orientation = select(-1.0, 1.0, dot(previousPosition - previousA, cross(previousB - previousA, previousC - previousA)) >= 0.0);
+    let height = dot(offset, unit) * orientation;
+    // Above the triangle the orientation counts, at the edge only the distance.
+    let inside = all(weights > vec3f(0.0));
+    var correction = vec3f(0.0);
+    if (inside && height < U.collisionDistance && height > -2.0 * U.collisionDistance) {
+      correction = unit * orientation * (U.collisionDistance - height);
+    } else if (!inside && dist < U.collisionDistance && dist > 1e-6) {
+      correction = offset / dist * (U.collisionDistance - dist);
+    } else {
+      continue;
+    }
+    // Deeper contacts weigh more.
+    let weight = length(correction);
+    push += correction * weight;
+    totalWeight += weight;
+    // Only sliding along the triangle counts; a pull towards or away from it would glue folds shut.
+    let slide = weights.x * (a - previousA) + weights.y * (b - previousB) + weights.z * (c - previousC) - (position - previousPosition);
+    velocity += slide - unit * dot(slide, unit);
+    touching += 1.0;
+  }
+  if (touching > 0.0) {
+    push /= max(totalWeight, 1e-9);
+    // Cloth friction: the velocities of the layers converge.
+    velocity /= touching;
+  }
+  dst[node] = vec4f(position + push + velocity * (0.5 * U.clothFriction / (1.0 + 0.5 * U.clothFriction)), 1.0);
+}
+
+fn terrainHeight(worldX: f32, worldZ: f32) -> f32 {
+  let x = worldX / WORLD_SCALE;
+  let z = worldZ / WORLD_SCALE;
+  let hill1 = 0.42 * sin(x * 0.65 + 0.4) * cos(z * 0.62 - 0.3);
+  let hill2 = 0.22 * cos(x * 1.35 - z * 1.15);
+  let dome = 0.55 * exp(-(x * x + z * z) * 0.14);
+  return WORLD_SCALE * (-0.55 + U.terrainRelief * (hill1 + hill2 + dome));
+}
+
+@compute @workgroup_size(64)
+fn finalize(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  var position = src[node].xyz;
+  if (pinTargets[node].w > 0.5) {
+    dst[node] = vec4f(position, 1.0);
+    return;
+  }
+  position = pullTowardsGrab(position, pinTargets[node]);
+  // No node farther from a tether than in the flat cloth.
+  let coords = vec2f(nodeCoords(node));
+  for (var tether = 0u; tether < U.tetherCount; tether++) {
+    let pinNode = U.tethers[tether / 4u][tether % 4u];
+    let limit = distance(coords, vec2f(nodeCoords(pinNode))) * U.spacing * 1.02;
+    let offset = position - pinTargets[pinNode].xyz;
+    let dist = length(offset);
+    if (dist > limit) { position = pinTargets[pinNode].xyz + offset * (limit / dist); }
+  }
+  position.x = clamp(position.x, -8.9 * WORLD_SCALE, 8.9 * WORLD_SCALE);
+  position.z = clamp(position.z, -8.9 * WORLD_SCALE, 8.9 * WORLD_SCALE);
+  let terrainY = terrainHeight(position.x, position.z) + U.floorMargin;
+  if (position.y < terrainY) {
+    position.y = terrainY;
+    // Floor friction: the previous position follows, which slows the sliding.
+    var previousPosition = previous[node];
+    previousPosition.x = mix(previousPosition.x, position.x, U.floorFriction);
+    previousPosition.z = mix(previousPosition.z, position.z, U.floorFriction);
+    previous[node] = previousPosition;
+  }
+  dst[node] = vec4f(position, 1.0);
+}
+
+@compute @workgroup_size(64)
+fn normals(@builtin(global_invocation_id) id: vec3u) {
+  let node = id.x;
+  if (node >= U.nodeCount) { return; }
+  let coords = nodeCoords(node);
+  let dColumn = src[nodeAt(coords + vec2i(1, 0))].xyz - src[nodeAt(coords - vec2i(1, 0))].xyz;
+  let dRow = src[nodeAt(coords + vec2i(0, 1))].xyz - src[nodeAt(coords - vec2i(0, 1))].xyz;
+  let normal = cross(dRow, dColumn);
+  dst[node] = vec4f(normal / max(length(normal), 1e-9), 0.0);
+}

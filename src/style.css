@@ -1,0 +1,179 @@
+html,
+body,
+#scene {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #090d16;
+}
+
+canvas {
+  display: block;
+  touch-action: none;
+}
+
+#ui {
+  position: fixed;
+  left: 50%;
+  bottom: max(16px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: #cbd5e1;
+  font: 12px system-ui, sans-serif;
+}
+
+#ui [hidden] {
+  display: none;
+}
+
+.bar,
+.settings-panel {
+  background: rgb(15 23 42 / 0.75);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  border-radius: 14px;
+  backdrop-filter: blur(12px);
+}
+
+.bar {
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+}
+
+.bar hr {
+  margin: 8px 4px;
+  border: 0;
+  border-left: 1px solid rgb(255 255 255 / 0.12);
+}
+
+.bar button {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.bar button:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+
+.bar button[aria-pressed='true'] {
+  background: #38bdf8;
+  color: #0f172a;
+}
+
+.bar input[type='color'] {
+  width: 28px;
+  height: 28px;
+  align-self: center;
+  margin: 0 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.bar select {
+  max-width: 180px;
+  align-self: center;
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 8px;
+  background: #0f172a;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.bar svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bar svg .dot {
+  stroke-width: 4;
+}
+
+.settings-panel {
+  width: 240px;
+  padding: 12px 14px;
+  display: grid;
+  gap: 8px;
+}
+
+.settings-panel label {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  align-items: center;
+  gap: 10px;
+}
+
+.settings-panel output {
+  grid-column: 2;
+  margin-top: -6px;
+  color: #94a3b8;
+}
+
+.settings-panel input,
+.settings-panel select {
+  width: 100%;
+  accent-color: #38bdf8;
+}
+
+.settings-panel select {
+  background: #0f172a;
+  color: inherit;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 6px;
+  padding: 3px 6px;
+}
+
+.settings-panel input[type='color'] {
+  width: 36px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.export-crop {
+  position: fixed;
+  box-sizing: border-box;
+  border: 1px solid rgb(255 255 255 / 0.85);
+  box-shadow: 0 0 0 100vmax rgb(0 0 0 / 0.55);
+  pointer-events: none;
+}
+
+.export-crop[hidden] {
+  display: none;
+}
+
+.export-bar {
+  align-items: center;
+  padding: 4px 4px 4px 8px;
+  gap: 8px;
+}
+
+.export-bar select {
+  padding: 6px;
+  border: 1px solid rgb(255 255 255 / 0.12);
+  border-radius: 8px;
+  background: #0f172a;
+  color: inherit;
+  font: inherit;
+}

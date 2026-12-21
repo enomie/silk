@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest';
+import { CLOTH_SIZE, createCloth, limitGrab, movePins, rotatePins, type Cloth } from '../src/sim/cloth';
+
+const point = (cloth: Cloth, node: number) => [...cloth.positions.subarray(node * 3, node * 3 + 3)];
+
+describe('movePins', () => {
+  it('moves all pins together', () => {
+    const cloth = createCloth(8, 'two-pins');
+    const targets = [0, 7].map((node) => {
+      const [x, y, z] = point(cloth, node);
+      return { node, x: x! + 1, y: y!, z: z! };
+    });
+    movePins(cloth, targets);
+    expect(point(cloth, 7)[0]).toBeCloseTo(targets[1]!.x, 5);
+  });
+
+  it('does not pull a single pin farther than the cloth reaches', () => {
+    const cloth = createCloth(8, 'two-pins');
+    movePins(cloth, [{ node: 7, x: 50, y: 3, z: 0 }]);
+    const [a, b] = [point(cloth, 0), point(cloth, 7)];
+    expect(Math.hypot(...a.map((v, n) => v - b[n]!))).toBeLessThanOrEqual(CLOTH_SIZE * 1.02 + 1e-4);
+  });
+});
+
+describe('clamps', () => {
+  it('has 4, 3, 2, 1 or no pins depending on the preset', () => {
+    const presets = ['four-pins', 'three-pins', 'two-pins', 'one-pin', 'drop'] as const;
+    expect(presets.map((p) => createCloth(17, p).clamps.size)).toEqual([4, 3, 2, 1, 0]);
+  });
+
+  it('holds a round patch of nodes', () => {
+    const cloth = createCloth(64, 'one-pin');
+    const [pinNode, members] = [...cloth.clamps][0]!;
+    const distance = (node: number) => Math.hypot(...point(cloth, node).map((v, n) => v - point(cloth, pinNode)[n]!));
+    // Edge and diagonal neighbors of a 3x3 clamp, apart from the dome's drop.
+    const distances = members.filter((node) => node !== pinNode).map(distance);
+    expect(Math.max(...distances) / Math.min(...distances)).toBeLessThan(1.25);
+  });
+
+  it('rotates only its own clamp while the pin stays put', () => {
+    const cloth = createCloth(64, 'two-pins');
+    const before = cloth.positions.slice();
+    // 90 degrees around the vertical axis.
+    rotatePins(cloth, [0], [0, Math.SQRT1_2, 0, Math.SQRT1_2]);
+    expect(point(cloth, 0)).toEqual([...before.subarray(0, 3)]);
+    expect(point(cloth, 1)[2]! - before[2]!).toBeCloseTo(-(before[3]! - before[0]!), 4);
+    expect(point(cloth, 63)).toEqual([...before.subarray(63 * 3, 64 * 3)]);
+  });
+});
+
+describe('limitGrab', () => {
+  const cloth = createCloth(17, 'four-pins');
+  const middle = 8 * 17 + 8;
+  const members = [{ node: middle, offset: [0, 0, 0] }];
+  const tethers = [0, 16, 16 * 17, 17 * 17 - 1];
+
+  it('leaves a reachable target unchanged', () => {
+    const target = point(cloth, middle);
+    expect(limitGrab(cloth, target, members, tethers)).toEqual(target);
+  });
+
+  it('keeps a target far up and to the side within reach of all tethers', () => {
+    const result = limitGrab(cloth, [2, 3, 0], members, tethers);
+    const reach = (CLOTH_SIZE / 2) * Math.SQRT2 * 1.02;
+    for (const tether of tethers) {
+      const d = point(cloth, tether).map((v, n) => v - result[n]!);
+      expect(Math.hypot(...d)).toBeLessThan(reach * 1.05);
+    }
+  });
+});
