@@ -54,7 +54,9 @@ The biggest block; it removes the "tunneling cap" and the jitter source.
 
 **Done when:** penetration count stays 0 in the pile-up and fast-grab scenarios at all resolutions; fall speed no longer depends on resolution (Phase 0 table).
 
-## Phase 4 - Solver order and velocity [5, 6, 12]
+## Phase 4 - Solver order and velocity [5, 6, 12] (partly done, branch `phase-4-solver`)
+
+Done: rim reach limit (not in the first plan), half of the stretch limit at the end of the step, Coulomb friction, terrain normal, world clamp. Not done: diagonal limit, triangle-terrain test, one constraint loop. Gauss-Seidel was measured and not adopted. The 1.2 % target is not met. Results in `docs/development.md`.
 
 - Order per substep: predict, solve (stretch, shear, bend), contacts, tethers/pins/terrain as part of one constraint loop, then derive velocity once from the final positions. Tether and floor are projected inside the same iterations, not after collision.
 - Final pass after the loop: only the hard stretch limit and the collision margin, in that order, then velocity update. Corrections of the final pass are excluded from velocity (or clamped), so they no longer inject energy.

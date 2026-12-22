@@ -90,6 +90,9 @@ export function createCloth(resolution: number, preset: Preset, noise = 0): Clot
   return cloth;
 }
 
+/** Even at a low resolution the clamp holds the neighbors, otherwise nothing could rotate. */
+export const clampRadiusInNodes = (spacing: number) => Math.max(CLAMP_RADIUS / spacing, 1.5);
+
 /** Pins a node. Its clamp holds the surrounding nodes in their current shape and moves none of them. */
 export function addPin(cloth: Cloth, node: number): void {
   const { resolution, spacing, clamps } = cloth;
@@ -98,8 +101,7 @@ export function addPin(cloth: Cloth, node: number): void {
   const taken = new Set([...clamps.values()].flat());
   // The pin node always belongs to its own clamp.
   for (const [pinNode, members] of clamps) clamps.set(pinNode, members.filter((member) => member !== node));
-  // Even at a low resolution the clamp holds the neighbors, otherwise nothing could rotate.
-  const radius = Math.max(CLAMP_RADIUS / spacing, 1.5);
+  const radius = clampRadiusInNodes(spacing);
   const reach = Math.floor(radius);
   const pinRow = Math.floor(node / resolution);
   const pinColumn = node % resolution;
