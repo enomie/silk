@@ -177,3 +177,20 @@ canvas {
   color: inherit;
   font: inherit;
 }
+
+.slow-note {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  translate: -50% 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgb(15 23 42 / 0.8);
+  color: #cbd5e1;
+  font: 12px system-ui, sans-serif;
+  pointer-events: none;
+}
+
+.slow-note[hidden] {
+  display: none;
+}

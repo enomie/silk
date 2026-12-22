@@ -10,13 +10,18 @@ struct Uniforms {
   /** Buckets of the contact hash grid. */
   bucketCount: u32,
   tethers: array<vec4u, 2>,
+  /** Steps still to come in this batch, including this one; set before every step. */
+  stepsLeft: f32,
 }
 
 @group(0) @binding(0) var<uniform> U: Uniforms;
 @group(0) @binding(1) var<storage, read> src: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> dst: array<vec4f>;
 @group(0) @binding(3) var<storage, read_write> previous: array<vec4f>;
-/** xyz: target position, w: 1 if pinned, negative if grabbed (magnitude = weight). */
+/**
+ * xyz: target position, w: 1 if pinned, 2 if just pinned and to be held where it is (xyz not
+ * known yet), negative if grabbed (magnitude = weight).
+ */
 @group(0) @binding(4) var<storage, read> pinTargets: array<vec4f>;
 /**
  * Contact grid, sorted by bucket: the count of every bucket, then where its quads start, then
@@ -78,8 +83,12 @@ fn integrate(@builtin(global_invocation_id) id: vec3u) {
   if (node >= U.nodeCount) { return; }
   let pinTarget = pinTargets[node];
   if (pinTarget.w > 0.5) {
-    dst[node] = vec4f(pinTarget.xyz, 1.0);
-    previous[node] = vec4f(pinTarget.xyz, 1.0);
+    let current = src[node].xyz;
+    // In equal parts over the steps of the batch, so a moved clamp does not jump. The previous
+    // position follows one step behind, so a released clamp keeps its speed.
+    let next = select(mix(current, pinTarget.xyz, 1.0 / max(U.stepsLeft, 1.0)), current, pinTarget.w > 1.5);
+    dst[node] = vec4f(next, 1.0);
+    previous[node] = vec4f(current, 1.0);
     return;
   }
   let position = src[node].xyz;

@@ -39,7 +39,9 @@ const LIMIT_PASSES = 8;
 /** Triangles remembered per node, matches CONTACTS in the shader. */
 const CONTACTS = 16;
 const MAX_BUCKETS = 1 << 17;
-const UNIFORMS_BYTES = 112;
+const UNIFORMS_BYTES = 128;
+/** Position of stepsLeft in the uniforms. */
+const STEPS_LEFT_BYTES = 112;
 const PASSES = ['integrate', 'solve', 'limit', 'insert', 'allocate', 'scatter', 'find', 'collide', 'finalize', 'damp', 'normals'] as const;
 type Pass = (typeof PASSES)[number];
 
@@ -112,6 +114,18 @@ export async function createSimulation(renderer: WebGPURenderer) {
   const floats = new Float32Array(UNIFORMS_BYTES / 4);
   const uints = new Uint32Array(floats.buffer);
 
+  // 1 to MAX_STEPS, copied into the uniforms before each step.
+  const stepCounts = device.createBuffer({ size: MAX_STEPS * 4, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
+  device.queue.writeBuffer(stepCounts, 0, new Float32Array(Array.from({ length: MAX_STEPS }, (_, n) => n + 1)));
+  /**
+   * Clamp nodes pinned since the last read back. The CPU copy lags behind, so the GPU holds them
+   * where they are until their position has arrived.
+   */
+  const holding = new Set<number>();
+  /** Simulated and elapsed seconds of the current measuring window, and the last result. */
+  let measured = { simulated: 0, elapsed: 0 };
+  let speed = 1;
+
   let current: Buffers | undefined;
   let tethers: number[] = [];
   let pinNodes: number[] = [];
@@ -141,12 +155,13 @@ export async function createSimulation(renderer: WebGPURenderer) {
     for (const node of [...cloth.clamps.values()].flat()) {
       clamped[node] = 1;
       data.set(cloth.positions.subarray(node * 3, node * 3 + 3), node * 4);
-      data[node * 4 + 3] = 1;
+      data[node * 4 + 3] = holding.has(node) ? 2 : 1;
     }
     device.queue.writeBuffer(pinTargets, 0, data);
     // At most MAX_TETHERS pins limit the reach, spread evenly over all pins.
     const tetherStride = Math.max(1, Math.ceil(pinNodes.length / MAX_TETHERS));
-    tethers = pinNodes.filter((_, index) => index % tetherStride === 0);
+    // A pin that is still held has no known position to measure from.
+    tethers = pinNodes.filter((node, index) => index % tetherStride === 0 && !holding.has(node));
   }
 
   /** The grab area keeps its shape and fades out softly. Radius in meters, softness 0..1. */
@@ -242,6 +257,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
       aToB: createBindGroup(bufferA, bufferB), bToA: createBindGroup(bufferB, bufferA), aToNormals: createBindGroup(bufferA, normalsBuffer),
       reading: false,
     };
+    holding.clear();
     uploadPinTargets();
     accumulator = 0;
     grabMembers = [];
@@ -292,7 +308,8 @@ export async function createSimulation(renderer: WebGPURenderer) {
     device.queue.writeBuffer(uniforms, 0, floats);
   }
 
-  function readBack(buffers: Buffers): void {
+  /** `held` are the nodes that were already held when the positions were copied. */
+  function readBack(buffers: Buffers, held: readonly number[]): void {
     void buffers.staging.mapAsync(GPUMapMode.READ).then(
       () => {
         // A rebuild replaced these buffers while the read was pending: `clamped` no longer fits them.
@@ -302,6 +319,12 @@ export async function createSimulation(renderer: WebGPURenderer) {
         }
         const data = new Float32Array(buffers.staging.getMappedRange());
         const { positions } = buffers.cloth;
+        let arrived = false;
+        for (const node of held) {
+          if (!holding.delete(node)) continue;
+          positions.set(data.subarray(node * 4, node * 4 + 3), node * 3);
+          arrived = true;
+        }
         // Clamped nodes belong to the CPU, an older result must not reset them.
         for (let node = 0; node < clamped.length; node++) {
           if (clamped[node]) continue;
@@ -311,6 +334,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
         }
         buffers.staging.unmap();
         buffers.reading = false;
+        if (arrived) uploadPinTargets();
       },
       // The buffer was discarded during a rebuild.
       () => {},
@@ -330,13 +354,26 @@ export async function createSimulation(renderer: WebGPURenderer) {
       return pinNodes;
     },
 
+    /** Simulated time per elapsed time over the last second, 1 when the GPU keeps up. */
+    get speed() {
+      return speed;
+    },
+
     apply(command: Command): void {
       const { cloth } = current!;
+      const before = new Set([...cloth.clamps.values()].flat());
+      // Moved clamps are where the command puts them; there is nothing left to wait for.
+      const moved = command.type === 'move' ? command.targets.map(({ node }) => node) : command.type === 'rotate' ? command.nodes : [];
+      for (const pinNode of moved) for (const node of cloth.clamps.get(pinNode) ?? []) holding.delete(node);
       if (command.type === 'addPin') addPin(cloth, command.node);
       else if (command.type === 'removePin') removePin(cloth, command.node);
       else if (command.type === 'move') movePins(cloth, command.targets);
       else if (command.type === 'rotate') rotatePins(cloth, command.nodes, command.quaternion);
       else releaseAllPins(cloth);
+      const after = new Set([...cloth.clamps.values()].flat());
+      for (const node of holding) if (!after.has(node)) holding.delete(node);
+      // Nothing has been simulated on a fresh cloth, its CPU copy is exact.
+      if (steps > 0) for (const node of after) if (!before.has(node)) holding.add(node);
       uploadPinTargets();
       // The grab area is determined again on the next step.
       grabMembers = [];
@@ -347,11 +384,18 @@ export async function createSimulation(renderer: WebGPURenderer) {
     advance(elapsedSeconds: number, settings: Settings, grabTarget?: GrabTarget): void {
       if (exclusive && !probeCall) return;
       const buffers = current!;
+      // A long pause (hidden tab) says nothing about the speed of the GPU.
+      if (elapsedSeconds < 0.25) measured.elapsed += elapsedSeconds;
+      if (measured.elapsed >= 1) {
+        speed = Math.min(1, measured.simulated / measured.elapsed);
+        measured = { simulated: 0, elapsed: 0 };
+      }
       accumulator = Math.min(accumulator + elapsedSeconds, STEP_SECONDS * MAX_STEPS);
       const dueSteps = Math.floor(accumulator / STEP_SECONDS + 1e-6);
       if (busy || dueSteps === 0) return;
       accumulator -= dueSteps * STEP_SECONDS;
       time += dueSteps * STEP_SECONDS;
+      measured.simulated += dueSteps * STEP_SECONDS;
       writeUniforms(settings);
       applyGrab(settings, grabTarget, dueSteps);
 
@@ -369,6 +413,9 @@ export async function createSimulation(renderer: WebGPURenderer) {
       for (let due = 0; due < dueSteps; due++) {
         // The contact search is expensive and only runs every fourth step (60 Hz).
         const search = steps++ % 4 === 0;
+        pass.end();
+        encoder.copyBufferToBuffer(stepCounts, (dueSteps - due - 1) * 4, uniforms, STEPS_LEFT_BYTES, 4);
+        pass = encoder.beginComputePass();
         run('integrate', buffers.aToB);
         // One pass per level. With an odd number the finest runs twice,
         // so that the result ends up in B again.
@@ -418,7 +465,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
         encoder.copyBufferToBuffer(buffers.bufferA, 0, buffers.staging, 0, nodeCount * 16);
       }
       device.queue.submit([encoder.finish()]);
-      if (read) readBack(buffers);
+      if (read) readBack(buffers, [...holding]);
       busy = true;
       lastWork = device.queue.onSubmittedWorkDone().then(() => {
         busy = false;

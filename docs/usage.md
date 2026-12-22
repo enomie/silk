@@ -17,6 +17,8 @@ A bar at the bottom holds presets, the print and colors. The settings panel (gea
 
 Grabbing and pinning work on both sides of the cloth.
 
+If the computer cannot keep up, a note at the top shows how fast the simulation runs compared with real time.
+
 With a pin selected, the gizmo appears along with the pin bar ("Move (G)", "Rotate (R)", "Remove pins (Del)"). Dragging the gizmo moves the pins; a click without movement goes to the cloth.
 
 ## Pins

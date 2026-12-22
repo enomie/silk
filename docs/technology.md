@@ -12,7 +12,7 @@ A custom cloth simulation in WebGPU compute shaders with a fixed time step. Coar
 
 **Self-collision:** nodes against triangles. The neighbor search over a hash grid of quads runs less often than the steps and remembers a few contacts (nearby triangles) per node; the distance is enforced every step. A node's previous position decides its orientation (which side of a triangle it stays on).
 
-**Division of work:** the CPU manages pins and clamps. It reads positions back only for hit tests, gizmo and grab limits (the snapshot).
+**Division of work:** the CPU manages pins and clamps. It reads positions back only for hit tests, gizmo and grab limits (the snapshot). That copy is a few frames old, so a newly pinned clamp is held by the GPU where it is until its position has been read back.
 
 ## Rendering
 

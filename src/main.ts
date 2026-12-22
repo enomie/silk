@@ -163,6 +163,12 @@ async function start(): Promise<void> {
     setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
   }
 
+  // Shown while the GPU cannot keep up with real time.
+  const slowNote = document.createElement('div');
+  slowNote.className = 'slow-note';
+  slowNote.hidden = true;
+  document.body.appendChild(slowNote);
+
   // Panel actions
   const panel = createPanel(
     document.querySelector<HTMLElement>('#ui')!,
@@ -253,6 +259,8 @@ async function start(): Promise<void> {
   renderer.setAnimationLoop((now: number) => {
     if (!frozen) simulation.advance(Math.max(0, now - last) / 1000, settings, controls.grabTarget);
     last = now;
+    slowNote.hidden = frozen || simulation.speed >= 0.9;
+    if (!slowNote.hidden) slowNote.textContent = `Running slow: ${Math.round(simulation.speed * 100)} % of real time`;
     updateClothView();
     pipeline.render();
   });
