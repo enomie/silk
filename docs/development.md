@@ -56,6 +56,7 @@ While it runs, the render loop does not advance the simulation; afterwards the u
 | pile-up | drop preset onto the terrain, 4 s |
 | wave-relax | drop preset without gravity and terrain, 2 s: the start wave relaxes through bending alone, so its height range over time shows how stiff the cloth bends |
 | wind | two pins at the top edge, 3 m/s wind, 3 s |
+| stack-drop | drop preset folded once over itself, the upper half falls 10 cm onto the lower one, 1.5 s; `crossed` is the share of node pairs that passed through each other |
 | fast-grab | one pin, after 1.5 s the corner is dragged on a circle (about 2.4 m/s) for 1 s |
 
 Columns: `height range` is the highest minus the lowest node at the end. Strain is the lengthening of row and column edges (`max` over the run and at the end, `p99` at the end without the few edges around clamps). Overlaps are nodes closer than half the collision distance to a triangle of another part of the cloth. Fall peak is the fastest fall of the mean height. `rms end` is the RMS node speed after the run. `cd` is the collision distance.
@@ -235,3 +236,34 @@ Fast-grab, before → after:
 | most overlapping nodes | 1 → 0 | 46 → 35 | 103 → 49 | 342 → 49 | 1211 → 0 |
 
 The price: the cloth trails a fast pointer, more at higher resolutions. Since the grab is released after one second, the slower grab also no longer draws the full circle of the scenario, so part of the gain is a gentler motion.
+### Phase 3 experiments: the travel cap (not adopted)
+
+The per-step travel cap (`0.5 * collisionDistance`) is what makes the fall speed depend on the resolution, and also what keeps layers from tunneling. Variants measured on the shader of `main` (overlaps as max/end, stack-drop and fast-grab):
+
+| variant | free-fall 128 / 256 m/s | stack-drop 128 | stack-drop 256 | fast-grab 128 | fast-grab 256 |
+| --- | --- | --- | --- | --- | --- |
+| `main`: cap 0.5 cd for all | 0.59 / 0.31 | 0/0 | 5/2 | 427/162 | 145/145 |
+| no cap | 1.00 / 1.03 | 3/3 | 57/42 | 346/346 | 3238/3238 |
+| 0.5 cd only for nodes with contacts | 1.00 / 1.03 | 11/11 | 19/15 | 228/54 | 1971/798 |
+| the same, 2 cd without contacts | 1.00 / 1.03 | 11/11 | 17/15 | 210/42 | 1199/415 |
+| the same, search radius 3 cd, search every 2nd step | 1.00 / 1.03 | 0/0 | 3/1 | 965/553 | 6291/5891 |
+
+The fourth variant gave an equal fall speed from 64 to 256 (0.69 m/s at 512), but over all scenarios it was clearly worse than `main`: at 256, overlaps in the wind scenario went from 23 to 496 and in the one-pin hang from 54 to 661. So none is adopted. Speed can only be freed once a fast node cannot jump through a triangle: swept vertex-triangle and edge-edge tests.
+
+### Phase 3 experiments: swept tests (not adopted)
+
+Overlaps max/end; `main` is the phase 2 shader. One-pin hang, wind and fast grab do not repeat exactly, so small differences are noise.
+
+| variant | stack-drop 256 | one-pin 256 | wind 256 | fast-grab 256 |
+| --- | --- | --- | --- | --- |
+| `main` (cap, search every 4th step) | 5/2 | 54/54 | 23/23 | 145/145 |
+| swept vertex-triangle, cap | 2/1 | 41/41 | 27/27 | 152/152 |
+| swept vertex-triangle, no cap | 27/20 | 4469/1896 | 1047/610 | 4168/3651 |
+| the same, search every step (3x slower) | 82/71 | 2411/969 | 545/97 | 3023/1692 |
+| swept vertex-triangle and edge-edge, cap | 1716/1716 | 11173/11173 | 248/248 | 10103/10103 |
+
+- The swept vertex-triangle test is about neutral with the cap and does not make it safe to remove the cap.
+- A node can only be tested against the triangles the contact search kept (within 2 cd of where it was, at most 16). Searching more often helps but is not enough: the search, not the narrow test, is what limits fast motion.
+- The edge-edge attempt (each node's four edges against the edges of its contact triangles, pushing only the node) made penetration far worse. The cause was not tracked down; a symmetric, per edge pair formulation is probably needed.
+
+Removing the cap therefore needs a new contact search (sorted grid without slot limit, swept bounds, more contacts), not only new narrow tests.

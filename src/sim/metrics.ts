@@ -143,3 +143,53 @@ export function overlapCount(positions: Float32Array, resolution: number, spacin
   }
   return flagged.reduce((sum, flag) => sum + flag, 0);
 }
+
+/** Radius of the fold of the stack-drop start shape, meters. */
+const FOLD_RADIUS = 0.05;
+
+/**
+ * Folds a flat cloth once over itself: the left half lies at height `base`, the right half
+ * two fold radii above it, joined by a half circle. No edge changes its length.
+ */
+export function foldOver(positions: Float32Array, resolution: number, spacing: number, base: number): Float32Array {
+  const result = positions.slice();
+  const half = (Math.PI * FOLD_RADIUS) / 2;
+  for (let node = 0; node < resolution * resolution; node++) {
+    const s = ((node % resolution) - (resolution - 1) / 2) * spacing;
+    let x: number;
+    let y: number;
+    if (s <= -half) [x, y] = [s + half, 0];
+    else if (s >= half) [x, y] = [half - s, 2 * FOLD_RADIUS];
+    else {
+      const angle = s / FOLD_RADIUS + Math.PI / 2;
+      [x, y] = [FOLD_RADIUS * Math.sin(angle), FOLD_RADIUS * (1 - Math.cos(angle))];
+    }
+    result[node * 3] = x;
+    result[node * 3 + 1] = base + y;
+  }
+  return result;
+}
+
+/**
+ * Share of the node pairs of a `foldOver` cloth whose upper node has ended up below the
+ * lower one: the layers have passed through each other. Only pairs that are still above
+ * one another count.
+ */
+export function crossedShare(positions: Float32Array, resolution: number, spacing: number): number {
+  const half = (Math.PI * FOLD_RADIUS) / 2;
+  let pairs = 0;
+  let crossed = 0;
+  for (let row = 0; row < resolution; row++) {
+    for (let column = 0; column < resolution; column++) {
+      const s = (column - (resolution - 1) / 2) * spacing;
+      if (s > -half - 2 * spacing) continue;
+      const lower = (row * resolution + column) * 3;
+      const upper = (row * resolution + resolution - 1 - column) * 3;
+      const apart = Math.hypot(positions[upper]! - positions[lower]!, positions[upper + 2]! - positions[lower + 2]!);
+      if (apart > 3 * spacing) continue;
+      pairs++;
+      if (positions[upper + 1]! < positions[lower + 1]!) crossed++;
+    }
+  }
+  return pairs ? crossed / pairs : 0;
+}

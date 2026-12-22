@@ -42,6 +42,8 @@ Done per node (central-difference normal) instead of per triangle. The fall spee
 
 The biggest block; it removes the "tunneling cap" and the jitter source.
 
+Status: the test scenario `stack-drop` exists. Relaxing the travel cap without continuous collision tests was measured and rejected (see `docs/development.md`). Order from here: swept vertex-triangle and edge-edge tests first, then the cap.
+
 - Thickness: collision distance becomes `thickness` (plus a small fixed margin), no longer `+65 % of spacing`. Remove `clearancePercent` or redefine it as a pure margin in millimetres. Document the new minimum fold radius.
 - Remove the per-step travel cap (`0.5 * collisionDistance`). Replace it with substepping on demand: if the largest displacement in a step exceeds the cap, run extra substeps (bounded), and add continuous (swept) vertex-triangle tests for the remaining fast cases.
 - Contact search: refresh the list every step for fast nodes, or enlarge the search radius by `|v_rel| * steps_between_searches`; keep the 4-step schedule only for slow nodes.

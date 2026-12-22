@@ -451,6 +451,17 @@ export async function createSimulation(renderer: WebGPURenderer) {
       await lastWork;
     },
 
+    /** For the probe: puts the cloth into the given shape (xyz per node), at rest. */
+    async writePositions(positions: Float32Array): Promise<void> {
+      await lastWork;
+      const buffers = current!;
+      const data = new Float32Array((positions.length / 3) * 4);
+      for (let node = 0; node < positions.length / 3; node++) data.set(positions.subarray(node * 3, node * 3 + 3), node * 4);
+      device.queue.writeBuffer(buffers.bufferA, 0, data);
+      device.queue.writeBuffer(buffers.previous, 0, data);
+      buffers.cloth.positions.set(positions);
+    },
+
     /** For the probe: the positions as they are now, xyz per node. */
     async readPositions(): Promise<Float32Array> {
       await lastWork;
