@@ -55,7 +55,7 @@ Language: American English everywhere (`color`, `center`, `meter`, `gray`).
 | **pin marker** | The small sphere drawn at a pin. UI: "Show pin markers". | pin sphere, pin visual, eye |
 | **selected pins** | Pins currently selected for the gizmo. | selection (as a noun for pins) |
 | **gizmo** | The three.js transform handle shown on selected pins. | |
-| **grab** | Dragging the cloth surface with the pointer. A **grab target** (`GrabTarget`: `node`, `x`, `y`, `z`) is where the grabbed node should go. | drag (for this), `Drag` |
+| **grab** | Dragging the cloth surface with the pointer. A **grab target** (`GrabTarget`: `node`, `x`, `y`, `z`) is where the grabbed node should go; the **grab point** (`grabPoint`) is where the grab pulls to now and follows the target at a limited speed (`GRAB_SPEED`). | drag (for this), `Drag` |
 | **grab area** | The round area of nodes around the grabbed node that is pulled along, with a soft fade-out (`grabRadiusCm`, `grabSoftnessPercent`). | grabbed (as noun), patch |
 | **grab members** | The nodes of the grab area with their weight and offset from the target. | |
 | **preset** | One of the starting setups: `four-pins`, `three-pins`, `two-pins`, `one-pin`, `drop` (no pins). | scene (for presets), drape, corners |
@@ -150,7 +150,7 @@ Settings (in this order): `thicknessMm`, `borderMm`, `grabRadiusCm`, `grabSoftne
 
 ### `src/sim/grab.ts`
 
-`GrabTarget { node, x, y, z }`.
+`GrabTarget { node, x, y, z }`, `approach(from, to, maxDistance)`.
 
 ### `src/sim/pins.ts`
 

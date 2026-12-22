@@ -1,7 +1,7 @@
 import { StorageBufferAttribute, type WebGPURenderer } from 'three/webgpu';
 import { createCloth, limitGrab, movePins, addPin, removePin, releaseAllPins, rotatePins, type Cloth, type Preset, MAX_STRETCH, clampRadiusInNodes } from '../sim/cloth';
 import type { Command } from '../sim/commands';
-import type { GrabTarget } from '../sim/grab';
+import { approach, type GrabTarget } from '../sim/grab';
 import { SETTINGS, type Settings } from '../settings';
 import shader from './cloth.wgsl?raw';
 
@@ -27,6 +27,12 @@ const BEND_STIFFNESS = 0.0955;
 const MAX_STIFFENING = 0.25;
 /** Coulomb friction coefficient between the cloth and the terrain. */
 const FLOOR_FRICTION = 0.5;
+/**
+ * How fast a grab may pull, in multiples of the travel cap of the other nodes (half the
+ * collision distance per step, see integrate). Faster, and the cloth behind cannot keep up
+ * and is torn long; slower, and the cloth trails the pointer more.
+ */
+const GRAB_SPEED = 2;
 const MAX_TETHERS = 8;
 /** Passes of the hard stretch limit per step; must be even. */
 const LIMIT_PASSES = 8;
@@ -117,6 +123,8 @@ export async function createSimulation(renderer: WebGPURenderer) {
   let pinTargetData = new Float32Array(0);
   let grabMembers: GrabMember[] = [];
   let grabbedNode = -1;
+  /** Where the grab pulls to now; it follows the grab target at a limited speed. */
+  let grabPoint: number[] = [];
   let time = 0;
   let accumulator = 0;
   let steps = 0;
@@ -164,17 +172,20 @@ export async function createSimulation(renderer: WebGPURenderer) {
     }
   }
 
-  function applyGrab(settings: Settings, grabTarget: GrabTarget | undefined): void {
+  function applyGrab(settings: Settings, grabTarget: GrabTarget | undefined, dueSteps: number): void {
     if ((grabTarget?.node ?? -1) !== grabbedNode) {
       for (const { node } of grabMembers) if (!clamped[node]) pinTargetData.fill(0, node * 4, node * 4 + 4);
       grabMembers = [];
       grabbedNode = grabTarget?.node ?? -1;
+      grabPoint = [...current!.cloth.positions.subarray(grabbedNode * 3, grabbedNode * 3 + 3)];
       // Settings are in centimeters and percent; the grab area works in meters and 0..1.
       if (grabTarget) buildGrabArea(grabTarget.node, settings.grabRadiusCm / 100, settings.grabSoftnessPercent / 100);
       else device.queue.writeBuffer(current!.pinTargets, 0, pinTargetData);
     }
     if (!grabTarget) return;
-    const target = limitGrab(current!.cloth, [grabTarget.x, grabTarget.y, grabTarget.z], grabMembers, tethers);
+    const collisionDistance = settings.thicknessMm / 1000 + current!.cloth.spacing * (settings.clearancePercent / 100);
+    grabPoint = approach(grabPoint, [grabTarget.x, grabTarget.y, grabTarget.z], GRAB_SPEED * 0.5 * collisionDistance * dueSteps);
+    const target = limitGrab(current!.cloth, grabPoint, grabMembers, tethers);
     for (const { node, weight, offset } of grabMembers) {
       // A negative w marks a grabbed node; its magnitude is the weight.
       pinTargetData.set([...target.map((value, axis) => value + offset[axis]!), -weight], node * 4);
@@ -343,7 +354,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
       accumulator -= dueSteps * STEP_SECONDS;
       time += dueSteps * STEP_SECONDS;
       writeUniforms(settings);
-      applyGrab(settings, grabTarget);
+      applyGrab(settings, grabTarget, dueSteps);
 
       const nodeCount = buffers.cloth.resolution * buffers.cloth.resolution;
       const groups = Math.ceil(nodeCount / 64);

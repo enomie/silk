@@ -222,3 +222,16 @@ Not met and worse:
 Tried and not adopted: a Gauss-Seidel stretch limit in four colours. At 2 sweeps (same cost) it was worse than Jacobi below 512; with the rim limit in place it made no measurable difference.
 
 Not done from the plan: diagonal limit, triangle against terrain, tether and floor inside the solver iterations.
+
+## Grab speed limit
+
+The strain spike of the fast grab came from the travel cap: the grab moved its nodes up to about 10 mm per step, while every other node moves at most half the collision distance (1.3 mm at 256) by itself, so the cloth behind was torn long. With the cap switched off the peak at 256 fell from 1000 to 265 %. The cap stays (it prevents tunneling, phase 3); instead the grab point follows the pointer at `GRAB_SPEED` = 2 times the cap speed (about 1.2 m/s at 128, 0.6 at 256, 0.34 at 512).
+
+Fast-grab, before → after:
+
+| | 32 | 64 | 128 | 256 | 512 |
+| --- | --- | --- | --- | --- | --- |
+| strain max % | 14 → 16 | 46 → 47 | 189 → 79 | 725 → 31 | 1450 → 27 |
+| most overlapping nodes | 1 → 0 | 46 → 35 | 103 → 49 | 342 → 49 | 1211 → 0 |
+
+The price: the cloth trails a fast pointer, more at higher resolutions. Since the grab is released after one second, the slower grab also no longer draws the full circle of the scenario, so part of the gain is a gentler motion.
