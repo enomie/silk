@@ -77,7 +77,9 @@ Done: rim reach limit (not in the first plan), half of the stretch limit at the 
 
 **Done when:** fold wavelength and sag identical across resolutions (see Phase 1 check).
 
-## Phase 6 - CPU/GPU consistency and timing [21, 22, 23]
+## Phase 6 - CPU/GPU consistency and timing [21, 22, 23] (partly done, branch `phase-6-pins-timing`)
+
+Done: a new pin is held by the GPU where the node is (the CPU copy lags), pinned nodes move to their target in equal parts over the steps of a frame and keep their speed when released, and a note appears when the simulation runs below 90 % of real time. Not done: pins fully on the GPU, adaptive resolution or substeps, grab interpolation, grab pull applied only once.
 
 - Pins and clamps: keep the authoritative state on the GPU. `addPin` / `rotatePins` / `movePins` send commands (target position or transform) to a small compute pass; the CPU reads back only for display (hit tests, gizmo) and treats it as stale.
 - Interpolate pin and grab targets linearly across the substeps of a frame, and give pinned nodes the velocity of the target so a released pin keeps its momentum.

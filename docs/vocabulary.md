@@ -46,6 +46,7 @@ Language: American English everywhere (`color`, `center`, `meter`, `gray`).
 | **pin flags** | `Uint8Array`, 1 per node that carries a pin (`pinFlags`). | pinned (array) |
 | **pin nodes** | List of the node indices that carry a pin (`pinNodes`). | pinned (list), pins (list) |
 | **clamp** | The patch of nodes a pin holds, including the pin node. `cloth.clamps`: pin node → clamp nodes. | held patch |
+| **holding** | Clamp nodes pinned a moment ago (`holding`): the GPU keeps them where they are (`w` = 2) until the CPU has their position. | |
 | **clamped** | Flag array for every node in any clamp (`clamped`); the CPU owns these nodes. | held |
 | **pin targets** | GPU buffer (`pinTargets`): per node the target position (xyz) and mode (w): 1 = pinned, negative = grabbed with weight `-w`. | pins (buffer) |
 | **tether** | A pin that limits how far a node may stray: no node may be farther from a tether than in the flat cloth. At most `MAX_TETHERS`. | anchor, stationary pin (use only in prose) |
