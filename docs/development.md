@@ -289,3 +289,18 @@ Travel cap on the new grid, still not relaxable:
 - Cap doubled, contact search every step, 32 contacts: still 1800 to 2600 overlaps at 512, and 3 to 4 times slower.
 
 So dropped entries caused part of the overlaps, but removing the cap still needs contacts that are tested along the path of a step, with a search that covers that path.
+
+## Phase 3: swept tests on the sorted grid
+
+**Adopted:** a swept node-triangle test in `collide`. A node that crossed the plane of a remembered triangle during the step, inside the triangle, is pushed back however deep it went. With the travel cap as it is, most overlapping nodes (before → after):
+
+| scenario | 128 | 256 | 512 |
+| --- | --- | --- | --- |
+| one-pin-hang | 0 → 0 | 8 → 13 | 0 → 0 |
+| fast-grab | 57 → 30 | 12 → 1 | 0 → 0 |
+| wind | 4 → 3 | 60 → 63 | 0 → 0 |
+| stack-drop | 0 → 0 | 2 → 4 | 90 → 70 |
+
+**Travel cap doubled** (one collision distance per step): the swept test helps a lot (stack-drop 512: 3069 overlaps and 38 % crossed → 764 and 0.6 %), but that is still far above the 70 with the cap as it is. The cap stays.
+
+**Edge-edge test, not adopted:** closest points between the node's mesh edges and the triangle edges, both edges moving half, with a sweep by comparing the offset before and after the step. Unlike the first attempt it works, but with the normal cap it is mixed (128 and 256: wind 63 → 29 and stack 4 → 0, but one-pin 13 → 52 and fast-grab 1 → 105), and with the doubled cap the stack passes through itself (up to 32 %).
