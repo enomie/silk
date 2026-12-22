@@ -5,8 +5,11 @@ export const WORLD_SCALE = CLOTH_SIZE / 4.2;
 
 /** Radius of the patch of nodes held by a clamp, meters. */
 const CLAMP_RADIUS = 0.012;
-/** How far the boundary of a clamp hangs below its pin, relative to the clamp radius. */
-const DOME = 0.5;
+/**
+ * Longest an edge or a pin's reach may get, relative to its length in the flat cloth: silk
+ * cannot be pulled apart. The shader gets the same value.
+ */
+export const MAX_STRETCH = 1.01;
 
 export type Preset = 'four-pins' | 'three-pins' | 'two-pins' | 'one-pin' | 'drop';
 
@@ -31,6 +34,19 @@ function hash01(n: number): number {
 }
 
 /**
+ * One direction of the start wave, which makes folds form right away. The nodes move closer
+ * together along the ground by as much as they rise or fall, so every edge keeps its length.
+ * `height` takes the place on the cloth from 0 to 1.
+ */
+function waveAxis(resolution: number, spacing: number, height: (t: number) => number) {
+  const up = Array.from({ length: resolution }, (_, n) => height(n / (resolution - 1)));
+  const along = [0];
+  for (let n = 1; n < resolution; n++) along.push(along[n - 1]! + Math.sqrt(spacing ** 2 - (up[n]! - up[n - 1]!) ** 2));
+  const half = along[resolution - 1]! / 2;
+  return { up, along: along.map((value) => value - half) };
+}
+
+/**
  * `noise` is the random start height of every node, plus or minus this fraction of the
  * spacing. The edges keep their even rest length; the noise only breaks the symmetry of the mesh.
  */
@@ -40,17 +56,15 @@ export function createCloth(resolution: number, preset: Preset, noise = 0): Clot
   const positions = new Float32Array(count * 3);
   const startY = (preset === 'drop' ? 2.1 : 3.25) * WORLD_SCALE;
 
+  const xs = waveAxis(resolution, spacing, (u) => WORLD_SCALE * 0.09 * Math.sin(u * Math.PI * 2));
+  const zs = waveAxis(resolution, spacing, (v) => WORLD_SCALE * 0.06 * Math.cos(v * Math.PI * 2));
   for (let row = 0; row < resolution; row++) {
     for (let column = 0; column < resolution; column++) {
       const i = (row * resolution + column) * 3;
-      positions[i] = -CLOTH_SIZE / 2 + column * spacing;
-      // Slight wave so that folds form right away.
-      positions[i + 1] =
-        startY +
-        WORLD_SCALE * 0.09 * Math.sin((column / (resolution - 1)) * Math.PI * 2) +
-        WORLD_SCALE * 0.06 * Math.cos((row / (resolution - 1)) * Math.PI * 2);
+      positions[i] = xs.along[column]!;
+      positions[i + 1] = startY + xs.up[column]! + zs.up[row]!;
       positions[i + 1] += noise * spacing * (2 * hash01(row * resolution + column) - 1);
-      positions[i + 2] = -CLOTH_SIZE / 2 + row * spacing;
+      positions[i + 2] = zs.along[row]!;
     }
   }
 
@@ -76,7 +90,7 @@ export function createCloth(resolution: number, preset: Preset, noise = 0): Clot
   return cloth;
 }
 
-/** Pins a node. Its clamp holds the surrounding nodes in their current shape. */
+/** Pins a node. Its clamp holds the surrounding nodes in their current shape and moves none of them. */
 export function addPin(cloth: Cloth, node: number): void {
   const { resolution, spacing, clamps } = cloth;
   cloth.pinFlags[node] = 1;
@@ -103,42 +117,12 @@ export function addPin(cloth: Cloth, node: number): void {
     }
   }
   clamps.set(node, members);
-  roundClamp(cloth, node, members);
 }
 
 /** Removes the pin from a node, together with its clamp. */
 export function removePin(cloth: Cloth, node: number): void {
   cloth.pinFlags[node] = 0;
   cloth.clamps.delete(node);
-}
-
-/**
- * The simulation mesh is square, so the outline of a clamp is angular. Pulls the
- * boundary of the clamp onto a circle and lets it fall off like a dome.
- */
-function roundClamp(cloth: Cloth, pinNode: number, members: readonly number[]): void {
-  const { resolution, positions } = cloth;
-  // At a border or corner the clamp is only a part of a disc; bending it would tear a notch.
-  const [pinRow, pinColumn] = [Math.floor(pinNode / resolution), pinNode % resolution];
-  if (pinRow === 0 || pinColumn === 0 || pinRow === resolution - 1 || pinColumn === resolution - 1) return;
-  const inside = new Set(members);
-  const boundary = members.filter((node) => {
-    if (node === pinNode) return false;
-    const column = node % resolution;
-    return (
-      [node - resolution, node + resolution, column > 0 ? node - 1 : -1, column < resolution - 1 ? node + 1 : -1].some(
-        (neighbor) => !inside.has(neighbor),
-      )
-    );
-  });
-  const offset = (node: number) => [0, 1, 2].map((n) => positions[node * 3 + n]! - positions[pinNode * 3 + n]!);
-  const radius = boundary.reduce((sum, node) => sum + Math.hypot(...offset(node)), 0) / boundary.length;
-  for (const node of boundary) {
-    const d = offset(node);
-    const scale = radius / (Math.hypot(...d) || 1);
-    d.forEach((v, n) => (positions[node * 3 + n] = positions[pinNode * 3 + n]! + v * scale));
-    positions[node * 3 + 1]! -= radius * DOME;
-  }
 }
 
 export function releaseAllPins(cloth: Cloth): void {
@@ -193,7 +177,7 @@ export function movePins(cloth: Cloth, targets: readonly PinTarget[]): void {
           (node % resolution) - (other % resolution),
         ) *
         spacing *
-        1.02;
+        MAX_STRETCH;
       const d = p.map((v, n) => v - positions[other * 3 + n]!);
       const dist = Math.hypot(...d);
       if (dist > max) d.forEach((v, n) => (p[n] = positions[other * 3 + n]! + (v * max) / dist));
@@ -229,7 +213,7 @@ export function limitGrab(
             (node % resolution) - (tether % resolution),
           ) *
           spacing *
-          1.02;
+          MAX_STRETCH;
         const d = result.map((v, n) => v + offset[n]! - positions[tether * 3 + n]!);
         const dist = Math.hypot(...d);
         if (dist > max) d.forEach((v, n) => (result[n]! -= v * (1 - max / dist)));

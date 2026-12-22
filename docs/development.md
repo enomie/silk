@@ -175,3 +175,23 @@ What changed:
 - Not measured: that a crumpled cloth falls faster than a flat one (there is no crumpled start state), and drag does not know about layers shielding each other.
 
 Fixed along the way: internal damping inside the constraint passes (phase 1) blew the cloth up as soon as it was above 0 in scenarios with pins (strain over 18,000 % in the fast grab). It is now a pass of its own and stays stable up to 1.
+
+## After phase 7: clamps and start state
+
+The clamp keeps the shape the cloth has when the pin is made (the dome, `roundClamp`, is gone), the start wave moves nodes together so that no row or column edge is stretched, and the pin reach uses `MAX_STRETCH` (1.01, before 1.02) like the stretch limit.
+
+Strain max in percent, `main` before and after, same probe:
+
+| scenario | 32 | 64 | 128 | 256 | 512 |
+| --- | --- | --- | --- | --- | --- |
+| four-pin-hang before | 5.6 | 9.3 | 17.3 | 52.4 | 266 |
+| four-pin-hang after | 4.6 | 7.3 | 13.1 | 38.7 | 165 |
+| one-pin-hang before | 42.6 | 40.6 | 49.4 | 106 | 262 |
+| one-pin-hang after | 14.7 | 40.5 | 35.5 | 112 | 233 |
+
+Most overlapping nodes before → after: one-pin-hang 256 67 → 77, 512 19 → 344; wind 128 1 → 10, 256 17 → 62; fast-grab 128 423 → 230, 256 131 → 235.
+
+- At the moment a pin is made the largest strain is that of the cloth before (0.5 to 1 %, was 262 % inside a clamp at 512). Ten steps later it is up to 23 % at 512 as the weight comes onto the clamp.
+- **Correction:** the phase 0 note blamed the dome for the strain with four pins. Corner clamps never had a dome. That strain builds up under load just outside the clamp and needs the solver work of phase 4; so does what remains with one pin.
+- Wind at 256 is repeatable: with a reach of 1.02 it has 2 overlapping nodes, with 1.01 it has 62.
+- One-pin-hang and fast-grab differ from run to run; no cause for the higher one-pin overlap count at 512 was found.

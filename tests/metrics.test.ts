@@ -5,7 +5,10 @@ import { closestPointOnTriangle, edgeStrain, meanY, overlapCount, rmsSpeed } fro
 /** A flat cloth without the start wave. */
 function flat(resolution: number) {
   const cloth = createCloth(resolution, 'drop');
-  for (let node = 0; node < resolution * resolution; node++) cloth.positions[node * 3 + 1] = 1;
+  for (let node = 0; node < resolution * resolution; node++) {
+    const [column, row] = [node % resolution, Math.floor(node / resolution)];
+    cloth.positions.set([column * cloth.spacing - 0.45, 1, row * cloth.spacing - 0.45], node * 3);
+  }
   return cloth;
 }
 

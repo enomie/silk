@@ -141,7 +141,7 @@ Settings (in this order): `thicknessMm`, `borderMm`, `grabRadiusCm`, `grabSoftne
 
 ### `src/sim/cloth.ts`
 
-`CLOTH_SIZE`, `WORLD_SCALE`, `Preset`, `Cloth { resolution, spacing, positions, pinFlags, clamps }`, `createCloth(resolution, preset)`, `addPin(cloth, node)`, `removePin(cloth, node)`, `releaseAllPins(cloth)`, `rotatePins(cloth, nodes, quaternion)`, `PinTarget { node, x, y, z }`, `movePins(cloth, targets)`, `limitGrab(cloth, target, members, tethers)` where `members: { node, offset }[]`.
+`CLOTH_SIZE`, `WORLD_SCALE`, `MAX_STRETCH`, `Preset`, `Cloth { resolution, spacing, positions, pinFlags, clamps }`, `createCloth(resolution, preset)`, `addPin(cloth, node)`, `removePin(cloth, node)`, `releaseAllPins(cloth)`, `rotatePins(cloth, nodes, quaternion)`, `PinTarget { node, x, y, z }`, `movePins(cloth, targets)`, `limitGrab(cloth, target, members, tethers)` where `members: { node, offset }[]`.
 
 ### `src/sim/commands.ts`
 
