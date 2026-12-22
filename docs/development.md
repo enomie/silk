@@ -195,3 +195,30 @@ Most overlapping nodes before → after: one-pin-hang 256 67 → 77, 512 19 → 
 - **Correction:** the phase 0 note blamed the dome for the strain with four pins. Corner clamps never had a dome. That strain builds up under load just outside the clamp and needs the solver work of phase 4; so does what remains with one pin.
 - Wind at 256 is repeatable: with a reach of 1.02 it has 2 overlapping nodes, with 1.01 it has 62.
 - One-pin-hang and fast-grab differ from run to run; no cause for the higher one-pin overlap count at 512 was found.
+
+## After phase 4 (part): reach from the clamp rim, stretch limit at the end, Coulomb friction
+
+- **Rim reach limit:** `finalize` also limits how far a node gets from the rim of each clamp (`U.clampRadius`), not only from the pin node. This is the largest single gain.
+- **Stretch limit** passes are split: half before the contacts, half after `finalize`.
+- **Friction** is Coulomb: cloth on itself with `clothFriction` as the coefficient, cloth on terrain with 0.5. The terrain pushes along its normal, without bounce; the world edge ends the speed towards it.
+
+Strain max in percent, phase 7 → now:
+
+| scenario | 32 | 64 | 128 | 256 | 512 |
+| --- | --- | --- | --- | --- | --- |
+| four-pin-hang | 4.6 → 3.6 | 7.3 → 5.2 | 13 → 7.5 | 39 → 11 | 165 → 16 |
+| one-pin-hang | 15 → 7.6 | 40 → 9.6 | 35 → 13 | 112 → 18 | 233 → 17 |
+| wind | 11 → 5.8 | 16 → 9.2 | 44 → 14 | 73 → 18 | 495 → 37 |
+| fast-grab, during the run | 48 → 14 | 56 → 46 | 158 → 189 | 227 → 725 | 448 → 1450 |
+| fast-grab, at the end | 16 → 9.2 | 52 → 9.5 | 51 → 16 | 143 → 19 | 251 → 17 |
+
+Not met and worse:
+
+- The target of 1.2 % with four pins is far off (3.6 to 16 %).
+- **Fast grab spikes higher** while the node is pulled (up to 1450 % at 512). With the limit entirely before the contacts it was 447 %, but hangs stayed at 30 to 50 %; with it entirely at the end the spike reached 20000 %. The cause of the spike is not known.
+- **Pile-up keeps more stretch at rest:** p99 at 512 rose from 0.66 to 4.9 %. Friction on the terrain holds the stretched edges. In return the pile comes to rest (RMS speed 0.2 mm/s, before 3.1).
+- Most overlapping nodes, phase 7 → now: one-pin-hang 256 77 → 103, wind 256 62 → 70, fast-grab 256 235 → 342.
+
+Tried and not adopted: a Gauss-Seidel stretch limit in four colours. At 2 sweeps (same cost) it was worse than Jacobi below 512; with the rim limit in place it made no measurable difference.
+
+Not done from the plan: diagonal limit, triangle against terrain, tether and floor inside the solver iterations.

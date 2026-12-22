@@ -442,10 +442,13 @@ fn collide(@builtin(global_invocation_id) id: vec3u) {
   }
   if (touching > 0.0) {
     push /= max(totalWeight, 1e-9);
-    // Cloth friction: the velocities of the layers converge.
     velocity /= touching;
   }
-  dst[node] = vec4f(position + push + velocity * (0.5 * U.clothFriction / (1.0 + 0.5 * U.clothFriction)), 1.0);
+  // Coulomb friction: sliding stops as long as it is at most the friction coefficient times
+  // the push apart, beyond that it is only reduced by so much. Both layers take half.
+  let slip = length(velocity);
+  let grip = min(1.0, U.clothFriction * length(push) / max(slip, 1e-12));
+  dst[node] = vec4f(position + push + velocity * (0.5 * grip), 1.0);
 }
 
 fn terrainHeight(worldX: f32, worldZ: f32) -> f32 {
@@ -488,17 +491,27 @@ fn finalize(@builtin(global_invocation_id) id: vec3u) {
     let rimDist = length(fromRim);
     if (rimDist > reach) { position = anchor.xyz + fromRim * (reach / rimDist); }
   }
-  position.x = clamp(position.x, -8.9 * WORLD_SCALE, 8.9 * WORLD_SCALE);
-  position.z = clamp(position.z, -8.9 * WORLD_SCALE, 8.9 * WORLD_SCALE);
+  var previousPosition = previous[node].xyz;
+  // At the edge of the world the speed towards it ends.
+  let bounded = clamp(position.xz, vec2f(-8.9 * WORLD_SCALE), vec2f(8.9 * WORLD_SCALE));
+  if (bounded.x != position.x) { position.x = bounded.x; previousPosition.x = bounded.x; }
+  if (bounded.y != position.z) { position.z = bounded.y; previousPosition.z = bounded.y; }
   let terrainY = terrainHeight(position.x, position.z) + U.floorMargin;
   if (position.y < terrainY) {
-    position.y = terrainY;
-    // Floor friction: the previous position follows, which slows the sliding.
-    var previousPosition = previous[node];
-    previousPosition.x = mix(previousPosition.x, position.x, U.floorFriction);
-    previousPosition.z = mix(previousPosition.z, position.z, U.floorFriction);
-    previous[node] = previousPosition;
+    // Out along the normal of the terrain, so that a slope pushes sideways too.
+    let e = 0.001;
+    let slopeX = (terrainHeight(position.x + e, position.z) - terrainHeight(position.x - e, position.z)) / (2.0 * e);
+    let slopeZ = (terrainHeight(position.x, position.z + e) - terrainHeight(position.x, position.z - e)) / (2.0 * e);
+    let normal = normalize(vec3f(-slopeX, 1.0, -slopeZ));
+    let depth = (terrainY - position.y) * normal.y;
+    position += normal * depth;
+    // No bounce, and Coulomb friction: the harder the node is pushed out, the more sliding stops.
+    let step = position - previousPosition;
+    let along = step - normal * dot(step, normal);
+    position -= along * min(1.0, U.floorFriction * depth / max(length(along), 1e-12));
+    previousPosition = position - (along - along * min(1.0, U.floorFriction * depth / max(length(along), 1e-12)));
   }
+  previous[node] = vec4f(previousPosition, 1.0);
   dst[node] = vec4f(position, 1.0);
 }
 

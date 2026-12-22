@@ -21,7 +21,7 @@ export const SETTINGS = {
   gravity: { min: 0, max: 20, default: 9.8 },
   /** Speed of the air, m/s. */
   wind: { min: 0, max: 8, default: 0 },
-  /** Friction of the cloth on itself: how fast layers stop sliding on each other. */
+  /** Friction coefficient of the cloth on itself (Coulomb): sliding force per force pressing the layers together. */
   clothFriction: { min: 0.1, max: 5, default: 0.5 },
   /** Strength of the air drag, 1 = silk in still air; 0 = vacuum apart from a little viscosity. */
   airDrag: { min: 0, max: 3, default: 1 },
