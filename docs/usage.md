@@ -6,7 +6,7 @@ A bar at the bottom holds presets, the print and colors. The settings panel (gea
 
 | Input | Effect |
 | --- | --- |
-| Drag the cloth | grab a round area (grab area); it only goes as far as the cloth reaches from the pins |
+| Drag the cloth | grab a round area (grab area); it only goes as far as the cloth reaches from the pins, and it trails a fast pointer, so that the rest of the cloth can keep up |
 | Click the cloth | set a pin (as many as you like) and select it |
 | Click a pin | select it |
 | Shift + click | select or deselect several pins |
