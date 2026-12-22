@@ -2,7 +2,7 @@
 
 Source: code review of `src/gpu/cloth.wgsl`, `src/gpu/simulation.ts`, `src/sim/cloth.ts` (numbers in brackets refer to the review list). Goal: the simulation behaves the same at every resolution, uses physical units, and does not rely on tuned hacks. Terms follow the [vocabulary](vocabulary.md).
 
-Nothing below is implemented yet. Each phase ends with a measurable acceptance check, and phases are ordered so that later ones build on earlier ones.
+Phases marked done are implemented. Each phase ends with a measurable acceptance check, and phases are ordered so that later ones build on earlier ones.
 
 ## Phase 0 - Baseline and test harness
 
@@ -82,7 +82,9 @@ The biggest block; it removes the "tunneling cap" and the jitter source.
 
 **Done when:** adding, rotating and moving pins at 60 fps shows no teleport (max node displacement per step stays below the cap in the Phase 0 probe).
 
-## Phase 7 - Initial state and clamps [24, 25]
+## Phase 7 - Initial state and clamps [24, 25] (done, branch `phase-7-clamps`)
+
+Done by dropping the dome; rest lengths stay those of the flat cloth, and no pin moves a node. The strain that remains around clamps comes from load, not from their shape (phase 4). Results in `docs/development.md`.
 
 - Initial wave: an isometric one (displace along the normal and adjust the in-plane coordinates so edge lengths stay equal), or only a vertical offset with zero amplitude at the start and a short ramp after releasing.
 - `roundClamp`: either build the clamp as a rigid disc with a short smooth transition whose rest lengths are set from the actual 3D distances at creation (zero prestress), or drop the dome and clamp only the existing grid nodes. Rest lengths of edges around a clamp are set from the shape at creation time.

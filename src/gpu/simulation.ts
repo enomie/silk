@@ -1,5 +1,5 @@
 import { StorageBufferAttribute, type WebGPURenderer } from 'three/webgpu';
-import { createCloth, limitGrab, movePins, addPin, removePin, releaseAllPins, rotatePins, type Cloth, type Preset } from '../sim/cloth';
+import { createCloth, limitGrab, movePins, addPin, removePin, releaseAllPins, rotatePins, type Cloth, type Preset, MAX_STRETCH } from '../sim/cloth';
 import type { Command } from '../sim/commands';
 import type { GrabTarget } from '../sim/grab';
 import { SETTINGS, type Settings } from '../settings';
@@ -77,7 +77,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
     get(attribute: StorageBufferAttribute): { buffer: GPUBuffer };
   };
   const { device } = backend;
-  const module = device.createShaderModule({ code: shader });
+  const module = device.createShaderModule({ code: `const MAX_STRETCH: f32 = ${MAX_STRETCH};\n${shader}` });
   const types: GPUBufferBindingType[] = ['uniform', 'read-only-storage', 'storage', 'storage', 'read-only-storage', 'storage', 'storage'];
   const layout = device.createBindGroupLayout({
     entries: types.map((type, binding) => ({ binding, visibility: GPUShaderStage.COMPUTE, buffer: { type } })),

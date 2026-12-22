@@ -173,8 +173,7 @@ fn damp(@builtin(global_invocation_id) id: vec3u) {
   dst[node] = vec4f(position - mix(velocity, sum / count, U.internalDamping), 1.0);
 }
 
-/** Longest an edge may get, relative to its rest length: silk cannot be pulled apart. */
-const MAX_STRETCH: f32 = 1.01;
+// MAX_STRETCH, the longest an edge may get relative to its rest length, is put in front by simulation.ts.
 
 /**
  * Hard stretch limit on the row and column edges. Jacobi: every node moves towards
@@ -470,7 +469,7 @@ fn finalize(@builtin(global_invocation_id) id: vec3u) {
   let coords = vec2f(nodeCoords(node));
   for (var tether = 0u; tether < U.tetherCount; tether++) {
     let pinNode = U.tethers[tether / 4u][tether % 4u];
-    let limit = distance(coords, vec2f(nodeCoords(pinNode))) * U.spacing * 1.02;
+    let limit = distance(coords, vec2f(nodeCoords(pinNode))) * U.spacing * MAX_STRETCH;
     let offset = position - pinTargets[pinNode].xyz;
     let dist = length(offset);
     if (dist > limit) { position = pinTargets[pinNode].xyz + offset * (limit / dist); }
