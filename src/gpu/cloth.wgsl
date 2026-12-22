@@ -7,6 +7,8 @@ struct Uniforms {
   clothFriction: f32, internalDamping: f32,
   /** Radius of a clamp in node distances. */
   clampRadius: f32,
+  /** Buckets of the contact hash grid. */
+  bucketCount: u32,
   tethers: array<vec4u, 2>,
 }
 
@@ -16,14 +18,16 @@ struct Uniforms {
 @group(0) @binding(3) var<storage, read_write> previous: array<vec4f>;
 /** xyz: target position, w: 1 if pinned, negative if grabbed (magnitude = weight). */
 @group(0) @binding(4) var<storage, read> pinTargets: array<vec4f>;
-/** First the count of every bucket, followed by SLOTS quads per bucket. */
+/**
+ * Contact grid, sorted by bucket: the count of every bucket, then where its quads start, then
+ * the quads of all buckets one after the other, and last the number of quads placed so far.
+ */
 @group(0) @binding(5) var<storage, read_write> hashGrid: array<atomic<u32>>;
 /** Per node: count, then CONTACTS nearby triangles (2 * quad + half). */
 @group(0) @binding(6) var<storage, read_write> contacts: array<u32>;
 
 /** Seconds per step, like STEP_SECONDS in simulation.ts. */
 const STEP: f32 = 1.0 / 240.0;
-const SLOTS: u32 = 128u;
 const CONTACTS: u32 = 16u;
 /** Viscous part of the air drag, per second: lets slow motion die out, where the quadratic part vanishes. */
 const VISCOUS_DRAG: f32 = 0.4;
@@ -256,12 +260,7 @@ fn coarse(@builtin(global_invocation_id) id: vec3u) {
 
 fn bucketOf(cell: vec3i) -> u32 {
   let h = (u32(cell.x) * 73856093u) ^ (u32(cell.y) * 19349663u) ^ (u32(cell.z) * 83492791u);
-  return h % (arrayLength(&hashGrid) / (SLOTS + 1u));
-}
-
-/** Index in hashGrid of the first slot of a bucket. */
-fn bucketSlots(bucket: u32) -> u32 {
-  return arrayLength(&hashGrid) / (SLOTS + 1u) + bucket * SLOTS;
+  return h % U.bucketCount;
 }
 
 /** Edge length of a hash grid cell: twice the reach within which a quad is remembered. */
@@ -269,21 +268,42 @@ fn cellSize() -> f32 {
   return 2.0 * (2.0 * U.collisionDistance + 0.75 * f32(U.collisionStride) * U.spacing);
 }
 
-/** Enters every quad under its center, named after its first node. */
-@compute @workgroup_size(64)
-fn insert(@builtin(global_invocation_id) id: vec3u) {
-  let node = id.x;
-  if (node >= U.nodeCount) { return; }
+/** The bucket of the quad named after `node`, from its center; -1 if the node names no quad. */
+fn quadBucket(node: u32) -> i32 {
   let coords = nodeCoords(node);
   let stride = i32(U.collisionStride);
-  if (any(coords % stride != vec2i(0)) || any(coords + stride >= vec2i(i32(U.resolution)))) { return; }
+  if (any(coords % stride != vec2i(0)) || any(coords + stride >= vec2i(i32(U.resolution)))) { return -1; }
   let center = 0.25 * (src[node].xyz + src[nodeAt(coords + vec2i(stride, 0))].xyz
     + src[nodeAt(coords + vec2i(0, stride))].xyz + src[nodeAt(coords + vec2i(stride))].xyz);
-  let bucket = bucketOf(vec3i(floor(center / cellSize())));
-  let slot = atomicAdd(&hashGrid[bucket], 1u);
-  if (slot < SLOTS) {
-    atomicStore(&hashGrid[bucketSlots(bucket) + slot], node);
-  }
+  return i32(bucketOf(vec3i(floor(center / cellSize()))));
+}
+
+/** First pass of the grid: how many quads every bucket gets. */
+@compute @workgroup_size(64)
+fn insert(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= U.nodeCount) { return; }
+  let bucket = quadBucket(id.x);
+  if (bucket >= 0) { atomicAdd(&hashGrid[bucket], 1u); }
+}
+
+/** Second pass, over the buckets: gives each one room for its quads and resets the count. */
+@compute @workgroup_size(64)
+fn allocate(@builtin(global_invocation_id) id: vec3u) {
+  let bucket = id.x;
+  if (bucket >= U.bucketCount) { return; }
+  let count = atomicExchange(&hashGrid[bucket], 0u);
+  if (count == 0u) { return; }
+  atomicStore(&hashGrid[U.bucketCount + bucket], atomicAdd(&hashGrid[arrayLength(&hashGrid) - 1u], count));
+}
+
+/** Third pass: enters every quad, which counts the buckets up again. */
+@compute @workgroup_size(64)
+fn scatter(@builtin(global_invocation_id) id: vec3u) {
+  if (id.x >= U.nodeCount) { return; }
+  let bucket = quadBucket(id.x);
+  if (bucket < 0) { return; }
+  let slot = atomicLoad(&hashGrid[U.bucketCount + u32(bucket)]) + atomicAdd(&hashGrid[bucket], 1u);
+  atomicStore(&hashGrid[2u * U.bucketCount + slot], id.x);
 }
 
 /** Barycentric weights of the point in the triangle abc closest to p. */
@@ -352,9 +372,11 @@ fn find(@builtin(global_invocation_id) id: vec3u) {
     var duplicate = false;
     for (var earlier = 0u; earlier < corner; earlier++) { duplicate = duplicate || seen[earlier] == bucket; }
     if (duplicate) { continue; }
-    let quadCount = min(atomicLoad(&hashGrid[bucket]), SLOTS);
+    let quadCount = atomicLoad(&hashGrid[bucket]);
+    if (quadCount == 0u) { continue; }
+    let start = 2u * U.bucketCount + atomicLoad(&hashGrid[U.bucketCount + bucket]);
     for (var slotIndex = 0u; slotIndex < quadCount; slotIndex++) {
-      let quadNode = atomicLoad(&hashGrid[bucketSlots(bucket) + slotIndex]);
+      let quadNode = atomicLoad(&hashGrid[start + slotIndex]);
       let quadCoords = nodeCoords(quadNode);
       if (all(coords >= quadCoords - near) && all(coords <= quadCoords + stride + near)) { continue; }
       for (var triangleHalf = 0u; triangleHalf < 2u; triangleHalf++) {

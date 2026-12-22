@@ -36,13 +36,11 @@ const GRAB_SPEED = 2;
 const MAX_TETHERS = 8;
 /** Passes of the hard stretch limit per step; must be even. */
 const LIMIT_PASSES = 8;
-/** Where many layers meet, many quads share one bucket. */
-const SLOTS = 128;
 /** Triangles remembered per node, matches CONTACTS in the shader. */
 const CONTACTS = 16;
 const MAX_BUCKETS = 1 << 17;
 const UNIFORMS_BYTES = 112;
-const PASSES = ['integrate', 'solve', 'limit', 'insert', 'find', 'collide', 'finalize', 'damp', 'normals'] as const;
+const PASSES = ['integrate', 'solve', 'limit', 'insert', 'allocate', 'scatter', 'find', 'collide', 'finalize', 'damp', 'normals'] as const;
 type Pass = (typeof PASSES)[number];
 
 interface GrabMember {
@@ -58,8 +56,7 @@ interface Buffers {
   normalAttribute: StorageBufferAttribute;
   pinTargets: GPUBuffer;
   hashGrid: GPUBuffer;
-  /** Length of the bucket counters at the start of hashGrid, in bytes. */
-  counters: number;
+  bucketCount: number;
   staging: GPUBuffer;
   ownedBuffers: GPUBuffer[];
   /** Created on the first `readPositions`; the probe reads positions fresh instead of through `staging`. */
@@ -224,7 +221,8 @@ export async function createSimulation(renderer: WebGPURenderer) {
     let bucketCount = 1024;
     // Capped, otherwise the hash grid exceeds the GPU's buffer limit at 512².
     while (bucketCount < nodeCount * 2 && bucketCount < MAX_BUCKETS) bucketCount *= 2;
-    const hashGrid = createOwned(bucketCount * (SLOTS + 1) * 4, storage);
+    // Count and start per bucket, one entry per quad (at most one per node), and the fill cursor.
+    const hashGrid = createOwned((2 * bucketCount + nodeCount + 1) * 4, storage);
     const contacts = createOwned(nodeCount * (CONTACTS + 1) * 4, storage);
     const staging = createOwned(byteSize, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
     device.queue.writeBuffer(previousBuffer, 0, start);
@@ -240,7 +238,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
       });
 
     current = {
-      cloth, positionAttribute, normalAttribute, pinTargets, hashGrid, counters: bucketCount * 4, staging, ownedBuffers, bufferA, bufferB, previous: previousBuffer,
+      cloth, positionAttribute, normalAttribute, pinTargets, hashGrid, bucketCount, staging, ownedBuffers, bufferA, bufferB, previous: previousBuffer,
       aToB: createBindGroup(bufferA, bufferB), bToA: createBindGroup(bufferB, bufferA), aToNormals: createBindGroup(bufferA, normalsBuffer),
       reading: false,
     };
@@ -289,6 +287,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
     floats[16] = settings.clothFriction;
     floats[17] = settings.internalDamping;
     floats[18] = clampRadiusInNodes(cloth.spacing);
+    uints[19] = current!.bucketCount;
     uints.set(tethers, 20);
     device.queue.writeBuffer(uniforms, 0, floats);
   }
@@ -361,10 +360,10 @@ export async function createSimulation(renderer: WebGPURenderer) {
       const encoder = device.createCommandEncoder();
       let pass = encoder.beginComputePass();
       const activeLevels = levels.filter(({ stride }) => stride <= buffers.cloth.resolution / 32);
-      const run = (name: Pass | GPUComputePipeline, bindGroup: GPUBindGroup) => {
+      const run = (name: Pass | GPUComputePipeline, bindGroup: GPUBindGroup, workgroups = groups) => {
         pass.setPipeline(typeof name === 'string' ? pipelines[name] : name);
         pass.setBindGroup(0, bindGroup);
-        pass.dispatchWorkgroups(groups);
+        pass.dispatchWorkgroups(workgroups);
       };
 
       for (let due = 0; due < dueSteps; due++) {
@@ -386,9 +385,13 @@ export async function createSimulation(renderer: WebGPURenderer) {
         }
         if (search) {
           pass.end();
-          encoder.clearBuffer(buffers.hashGrid, 0, buffers.counters);
+          // The bucket counts at the start and the cursor at the end.
+          encoder.clearBuffer(buffers.hashGrid, 0, buffers.bucketCount * 4);
+          encoder.clearBuffer(buffers.hashGrid, buffers.hashGrid.size - 4, 4);
           pass = encoder.beginComputePass();
           run('insert', buffers.aToB);
+          run('allocate', buffers.aToB, Math.ceil(buffers.bucketCount / 64));
+          run('scatter', buffers.aToB);
           run('find', buffers.aToB);
         }
         run('collide', buffers.aToB);
