@@ -1,5 +1,5 @@
 import { StorageBufferAttribute, type WebGPURenderer } from 'three/webgpu';
-import { createCloth, limitGrab, movePins, addPin, removePin, releaseAllPins, rotatePins, type Cloth, type Preset, MAX_STRETCH } from '../sim/cloth';
+import { createCloth, limitGrab, movePins, addPin, removePin, releaseAllPins, rotatePins, type Cloth, type Preset, MAX_STRETCH, clampRadiusInNodes } from '../sim/cloth';
 import type { Command } from '../sim/commands';
 import type { GrabTarget } from '../sim/grab';
 import { SETTINGS, type Settings } from '../settings';
@@ -275,6 +275,7 @@ export async function createSimulation(renderer: WebGPURenderer) {
     );
     floats[16] = settings.clothFriction;
     floats[17] = settings.internalDamping;
+    floats[18] = clampRadiusInNodes(cloth.spacing);
     uints.set(tethers, 20);
     device.queue.writeBuffer(uniforms, 0, floats);
   }

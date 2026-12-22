@@ -5,6 +5,8 @@ struct Uniforms {
   time: f32, stretch: f32, shear: f32, bend: f32,
   terrainRelief: f32, floorMargin: f32, collisionDistance: f32, floorFriction: f32,
   clothFriction: f32, internalDamping: f32,
+  /** Radius of a clamp in node distances. */
+  clampRadius: f32,
   tethers: array<vec4u, 2>,
 }
 
@@ -473,6 +475,18 @@ fn finalize(@builtin(global_invocation_id) id: vec3u) {
     let offset = position - pinTargets[pinNode].xyz;
     let dist = length(offset);
     if (dist > limit) { position = pinTargets[pinNode].xyz + offset * (limit / dist); }
+    // The same from the rim of the clamp on the way to this node: measured from the pin alone,
+    // a node next to a wide clamp could swing far away from its clamped neighbor.
+    let pinCoords = vec2f(nodeCoords(pinNode));
+    let away = coords - pinCoords;
+    if (length(away) <= U.clampRadius) { continue; }
+    let anchorCoords = vec2i(round(pinCoords + normalize(away) * (U.clampRadius - 0.75)));
+    let anchor = pinTargets[nodeAt(anchorCoords)];
+    if (anchor.w <= 0.5) { continue; }
+    let reach = distance(coords, vec2f(anchorCoords)) * U.spacing * MAX_STRETCH;
+    let fromRim = position - anchor.xyz;
+    let rimDist = length(fromRim);
+    if (rimDist > reach) { position = anchor.xyz + fromRim * (reach / rimDist); }
   }
   position.x = clamp(position.x, -8.9 * WORLD_SCALE, 8.9 * WORLD_SCALE);
   position.z = clamp(position.z, -8.9 * WORLD_SCALE, 8.9 * WORLD_SCALE);
