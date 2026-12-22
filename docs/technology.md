@@ -26,4 +26,3 @@ Drawn straight from the GPU buffers: top and bottom side with the anisotropic sa
 - At tight folds, mostly where layers touch, the simulation can turn jagged. The smooth surface softens this but does not remove it.
 - So that no node skips a layer, a node's travel per step is limited to half the collision distance. This also slows down free fall.
 - If the cloth is much thicker than the spacing, only every n-th node (collision stride) takes part in the collision mesh.
-- Every bucket of the hash grid holds a limited number of quads (`SLOTS`); further ones are ignored.

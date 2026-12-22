@@ -267,3 +267,25 @@ Overlaps max/end; `main` is the phase 2 shader. One-pin hang, wind and fast grab
 - The edge-edge attempt (each node's four edges against the edges of its contact triangles, pushing only the node) made penetration far worse. The cause was not tracked down; a symmetric, per edge pair formulation is probably needed.
 
 Removing the cap therefore needs a new contact search (sorted grid without slot limit, swept bounds, more contacts), not only new narrow tests.
+
+## Phase 3: contact grid sorted by bucket
+
+The contact grid no longer has fixed slots per bucket (`SLOTS` = 128, further quads were silently dropped). It counts the quads per bucket, gives each bucket that much room (`allocate`) and fills it (`scatter`). It needs about 2 MB instead of 67 MB at 512.
+
+Most overlapping nodes, before → after, same probe:
+
+| scenario | 64 | 128 | 256 | 512 |
+| --- | --- | --- | --- | --- |
+| one-pin-hang | 0 → 0 | 0 → 0 | 96 → 8 | 0 → 0 |
+| fast-grab | 32 → 26 | 60 → 57 | 66 → 12 | 0 → 0 |
+| wind | 0 → 0 | 2 → 4 | 53 → 60 | 0 → 0 |
+| stack-drop | 0 → 0 | 0 → 0 | 3 → 2 | 48 → 90 |
+
+Steps per second show no change beyond their usual spread.
+
+Travel cap on the new grid, still not relaxable:
+
+- Cap doubled (one collision distance per step): falling gets faster (512: 0.17 → 0.35 m/s), but overlaps reach thousands and the stack passes through itself (38 % at 512).
+- Cap doubled, contact search every step, 32 contacts: still 1800 to 2600 overlaps at 512, and 3 to 4 times slower.
+
+So dropped entries caused part of the overlaps, but removing the cap still needs contacts that are tested along the path of a step, with a search that covers that path.

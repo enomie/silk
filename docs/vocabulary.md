@@ -69,7 +69,7 @@ Language: American English everywhere (`color`, `center`, `meter`, `gray`).
 | **clearance** | Extra distance on top of the thickness, in percent of `spacing` (`clearancePercent`). UI: "Clearance". | safety |
 | **collision stride** | Only every n-th node takes part in the collision mesh when the cloth is thick (`collisionStride`). | sample |
 | **hash grid** | Spatial hash of quads used to find nearby triangles. | grid (alone) |
-| **cell** | One cell of the hash grid; **bucket** is its hashed index; **slot** is a place in a bucket. | |
+| **cell** | One cell of the hash grid; **bucket** is its hashed index; the grid is sorted by bucket (passes `insert`, `allocate`, `scatter`). | |
 | **contact** | A remembered nearby triangle of another layer, per node (`CONTACTS` per node). | hit |
 | **triangle** | A triangle of the collision mesh. Never "face". | face |
 | **orientation** | Which side of a triangle a node stays on, from its previous position. | side (here) |
