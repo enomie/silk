@@ -446,7 +446,20 @@ fn collide(@builtin(global_invocation_id) id: vec3u) {
     // Above the triangle the orientation counts, at the edge only the distance.
     let inside = all(weights > vec3f(0.0));
     var correction = vec3f(0.0);
-    if (inside && height < U.collisionDistance && height > -2.0 * U.collisionDistance) {
+    // Swept test: did the node go through the triangle during this step, however far?
+    var crossed = false;
+    let before = dot(previousPosition - previousA, cross(previousB - previousA, previousC - previousA)) * orientation;
+    if (before > 0.0 && height < 0.0) {
+      let startHeight = dot(previousPosition - previousA, normalize(cross(previousB - previousA, previousC - previousA))) * orientation;
+      let time = startHeight / (startHeight - height);
+      let at = mix(previousPosition, position, time);
+      let atA = mix(previousA, a, time);
+      let atB = mix(previousB, b, time);
+      let atC = mix(previousC, c, time);
+      let hit = closestPoint(at, atA, atB, atC);
+      crossed = distance(at, hit.x * atA + hit.y * atB + hit.z * atC) < 0.1 * U.collisionDistance;
+    }
+    if (crossed || (inside && height < U.collisionDistance && height > -2.0 * U.collisionDistance)) {
       correction = unit * orientation * (U.collisionDistance - height);
     } else if (!inside && dist < U.collisionDistance && dist > 1e-6) {
       correction = offset / dist * (U.collisionDistance - dist);
